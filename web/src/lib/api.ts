@@ -51,7 +51,7 @@ export async function apiRequest<T>(path: string, options: RequestOptions = {}):
     throw new ApiClientError(
       0,
       'network_error',
-      'We could not reach the Kinsopa API. Check your connection and try again.',
+      'We couldn’t connect. Check your connection and try again.',
     );
   }
 

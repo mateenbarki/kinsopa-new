@@ -27,7 +27,7 @@ export function InviteForm({ workspaceId, actorRole }: { workspaceId: string; ac
     <Card>
       <CardHeader
         title="Invite someone"
-        description="Kinsopa does not send email yet. Copy the link and share it yourself."
+        description="Create a link and send it to them."
       />
       <CardBody className="space-y-3">
         <form

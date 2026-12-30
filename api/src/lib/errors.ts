@@ -26,6 +26,9 @@ export const badRequest = (message: string, fields?: ApiErrorBody['error']['fiel
 export const unauthorized = (message = 'Sign in to continue.') =>
   new ApiError(401, 'unauthorized', message);
 
+export const paymentRequired = (message = 'Choose a plan to continue.') =>
+  new ApiError(402, 'subscription_required', message);
+
 export const forbidden = (message = 'You do not have access to this.') =>
   new ApiError(403, 'forbidden', message);
 

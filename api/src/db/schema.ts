@@ -93,6 +93,8 @@ export const users = pgTable(
     email: text('email').notNull(),
     name: text('name'),
     imageUrl: text('image_url'),
+    /** Granted by an admin to testers and platform reviewers. */
+    complimentaryAccess: boolean('complimentary_access').notNull().default(false),
     createdAt,
     updatedAt,
     deletedAt: timestamp('deleted_at', { withTimezone: true }),
@@ -110,7 +112,6 @@ export const plans = pgTable(
     workspaceLimit: integer('workspace_limit').notNull().default(1),
     userLimit: integer('user_limit').notNull().default(1),
     accountLimit: integer('account_limit').notNull().default(3),
-    publishesPerMonth: integer('publishes_per_month'),
     features: text('features').array().notNull().default(sql`'{}'::text[]`),
     sort: integer('sort').notNull().default(0),
     createdAt,
@@ -127,7 +128,6 @@ export const workspaces = pgTable(
     ownerUserId: uuid('owner_user_id')
       .notNull()
       .references(() => users.id, { onDelete: 'cascade' }),
-    planKey: text('plan_key').notNull().default('free'),
     createdAt,
     updatedAt,
     deletedAt: timestamp('deleted_at', { withTimezone: true }),
@@ -398,10 +398,13 @@ export const subscriptions = pgTable(
   'subscriptions',
   {
     id: uuid('id').primaryKey().defaultRandom(),
-    workspaceId: uuid('workspace_id')
+    /** The subscriber. Their plan unlocks every workspace they own. */
+    userId: uuid('user_id')
       .notNull()
-      .references(() => workspaces.id, { onDelete: 'cascade' }),
-    planId: uuid('plan_id').references(() => plans.id, { onDelete: 'set null' }),
+      .references(() => users.id, { onDelete: 'cascade' }),
+    planKey: text('plan_key').notNull(),
+    /** Polar's modified_at, so a late delivery cannot overwrite newer state. */
+    providerModifiedAt: timestamp('provider_modified_at', { withTimezone: true }),
     provider: text('provider').notNull().default('polar'),
     providerCustomerId: text('provider_customer_id'),
     providerSubscriptionId: text('provider_subscription_id'),
@@ -412,7 +415,7 @@ export const subscriptions = pgTable(
     updatedAt,
   },
   (table) => [
-    uniqueIndex('subscriptions_workspace_uq').on(table.workspaceId),
+    uniqueIndex('subscriptions_user_uq').on(table.userId),
     uniqueIndex('subscriptions_provider_sub_uq').on(table.providerSubscriptionId),
   ],
 );

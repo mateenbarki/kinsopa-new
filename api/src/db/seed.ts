@@ -1,4 +1,5 @@
-import { PLAN_DEFINITIONS } from '@kinsopa/shared';
+import { PLAN_DEFINITIONS, PLAN_KEYS } from '@kinsopa/shared';
+import { notInArray } from 'drizzle-orm';
 import { closeDatabase, db } from './client.js';
 import { plans } from './schema.js';
 
@@ -7,6 +8,9 @@ import { plans } from './schema.js';
  * deploy. The numbers come from @kinsopa/shared, which the UI also reads.
  */
 export async function seedPlans(): Promise<void> {
+  // Retired plans (including the old Free plan) are removed.
+  await db.delete(plans).where(notInArray(plans.key, [...PLAN_KEYS]));
+
   for (const plan of PLAN_DEFINITIONS) {
     await db
       .insert(plans)
@@ -17,7 +21,6 @@ export async function seedPlans(): Promise<void> {
         workspaceLimit: plan.workspaceLimit,
         userLimit: plan.userLimit,
         accountLimit: plan.accountLimit,
-        publishesPerMonth: plan.publishesPerMonth,
         features: plan.features,
         sort: plan.sort,
       })
@@ -29,7 +32,6 @@ export async function seedPlans(): Promise<void> {
           workspaceLimit: plan.workspaceLimit,
           userLimit: plan.userLimit,
           accountLimit: plan.accountLimit,
-          publishesPerMonth: plan.publishesPerMonth,
           features: plan.features,
           sort: plan.sort,
         },

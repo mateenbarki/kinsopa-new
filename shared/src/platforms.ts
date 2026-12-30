@@ -52,6 +52,11 @@ export interface PlatformCapabilities {
   permissions: string[];
   /** Extra approval the platform requires before the feature works. */
   approvalRequirement: string | null;
+  /**
+   * True once publishing works for public users. Flip it when an adapter ships
+   * and is approved: the logo row, pricing and the app all follow.
+   */
+  live: boolean;
   /** Environment variables that must be present for the adapter to run. */
   envKeys: string[];
   text: {
@@ -81,6 +86,18 @@ export interface PlatformCapabilities {
   };
 }
 
+/** The order platforms appear in wherever they are listed for the public. */
+export const PLATFORM_DISPLAY_ORDER: readonly PlatformKey[] = [
+  'x',
+  'instagram',
+  'linkedin',
+  'facebook',
+  'tiktok',
+  'youtube',
+  'threads',
+  'pinterest',
+];
+
 const MB = 1024 * 1024;
 const GB = 1024 * MB;
 
@@ -97,6 +114,7 @@ export const PLATFORM_CAPABILITIES: Record<PlatformKey, PlatformCapabilities> = 
       'Create posts on your Pages',
     ],
     approvalRequirement: null,
+    live: false,
     envKeys: ['FACEBOOK_APP_ID', 'FACEBOOK_APP_SECRET'],
     text: {
       maxChars: 63206,
@@ -142,6 +160,7 @@ export const PLATFORM_CAPABILITIES: Record<PlatformKey, PlatformCapabilities> = 
     ],
     approvalRequirement:
       'Instagram content publishing requires Meta app review before non-test accounts can publish.',
+    live: false,
     envKeys: ['INSTAGRAM_APP_ID', 'INSTAGRAM_APP_SECRET'],
     text: {
       maxChars: 2200,
@@ -187,6 +206,7 @@ export const PLATFORM_CAPABILITIES: Record<PlatformKey, PlatformCapabilities> = 
     scopes: ['threads_basic', 'threads_content_publish'],
     permissions: ['Read your Threads profile', 'Create posts on your behalf'],
     approvalRequirement: null,
+    live: false,
     envKeys: ['THREADS_APP_ID', 'THREADS_APP_SECRET'],
     text: {
       maxChars: 500,
@@ -228,6 +248,7 @@ export const PLATFORM_CAPABILITIES: Record<PlatformKey, PlatformCapabilities> = 
     permissions: ['Read your basic profile', 'Create posts on your profile'],
     approvalRequirement:
       'Posting to LinkedIn Company Pages requires Community Management API approval.',
+    live: false,
     envKeys: ['LINKEDIN_CLIENT_ID', 'LINKEDIN_CLIENT_SECRET'],
     text: {
       maxChars: 3000,
@@ -263,11 +284,12 @@ export const PLATFORM_CAPABILITIES: Record<PlatformKey, PlatformCapabilities> = 
     key: 'youtube',
     label: 'YouTube',
     shortLabel: 'YouTube',
-    accountRequirement: 'A YouTube channel on the Google account you connect.',
+    accountRequirement: 'Your personal LinkedIn profile. Company Pages come later.',
     scopes: ['https://www.googleapis.com/auth/youtube.upload'],
     permissions: ['Upload videos to your channel'],
     approvalRequirement:
       'The Google Cloud project must have the YouTube Data API v3 enabled and be verified for uploads beyond test users.',
+    live: false,
     envKeys: ['YOUTUBE_CLIENT_ID', 'YOUTUBE_CLIENT_SECRET'],
     text: {
       maxChars: 5000,
@@ -298,11 +320,12 @@ export const PLATFORM_CAPABILITIES: Record<PlatformKey, PlatformCapabilities> = 
     key: 'tiktok',
     label: 'TikTok',
     shortLabel: 'TikTok',
-    accountRequirement: 'A TikTok account. Photo posts need media hosted on our verified domain.',
+    accountRequirement: 'A TikTok account.',
     scopes: ['user.info.basic', 'video.publish', 'video.upload'],
     permissions: ['Read your profile nickname and avatar', 'Upload and post videos'],
     approvalRequirement:
       'Unaudited TikTok apps can only post privately (SELF_ONLY). Public posting needs TikTok approval.',
+    live: false,
     envKeys: ['TIKTOK_CLIENT_KEY', 'TIKTOK_CLIENT_SECRET'],
     text: {
       maxChars: 2200,
@@ -341,11 +364,12 @@ export const PLATFORM_CAPABILITIES: Record<PlatformKey, PlatformCapabilities> = 
     key: 'x',
     label: 'X',
     shortLabel: 'X',
-    accountRequirement: 'An X account on a paid API tier.',
+    accountRequirement: 'An X account.',
     scopes: ['tweet.read', 'tweet.write', 'users.read', 'offline.access'],
     permissions: ['Read your profile', 'Create posts on your behalf'],
     approvalRequirement:
       'X charges per post, and more when a post contains a link. Kinsopa keeps this off until metering and per-plan allowances are live.',
+    live: false,
     envKeys: ['X_CLIENT_ID', 'X_CLIENT_SECRET'],
     text: {
       maxChars: 280,
@@ -386,6 +410,7 @@ export const PLATFORM_CAPABILITIES: Record<PlatformKey, PlatformCapabilities> = 
     permissions: ['Read your boards', 'Create Pins on your boards'],
     approvalRequirement:
       'Trial access Pins are visible only to their creator until Pinterest grants standard access.',
+    live: false,
     envKeys: ['PINTEREST_CLIENT_ID', 'PINTEREST_CLIENT_SECRET'],
     text: {
       maxChars: 500,
@@ -457,7 +482,7 @@ export function platformAvailability(
     return {
       key,
       state: 'coming_soon',
-      reason: `${caps.label} publishing is not enabled yet.`,
+      reason: `${caps.label} is coming soon.`,
       missingEnvKeys,
     };
   }
@@ -466,7 +491,7 @@ export function platformAvailability(
     return {
       key,
       state: 'not_configured',
-      reason: `${caps.label} credentials are not configured on this deployment.`,
+      reason: `${caps.label} is coming soon.`,
       missingEnvKeys,
     };
   }

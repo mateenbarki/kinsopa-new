@@ -15,11 +15,11 @@ export function SignInPage() {
   return (
     <AuthShell
       title="Welcome back"
-      subtitle="Sign in to your Kinsopa workspace."
+      subtitle="Sign in to Kinsopa."
       footer={
         <>
           New here?{' '}
-          <Link to="/sign-up" className="font-medium text-deep-green hover:underline">
+          <Link to="/sign-up" className="font-medium text-ink hover:underline">
             Create an account
           </Link>
         </>
@@ -33,20 +33,12 @@ export function SignInPage() {
             signUpUrl="/sign-up"
             fallbackRedirectUrl="/app/home"
             appearance={{
-              variables: { colorPrimary: '#0F6B4A', borderRadius: '8px' },
+              variables: { colorPrimary: '#101312', borderRadius: '8px' },
             }}
           />
         </div>
       ) : (
-        <NotAvailableCard
-          title="Sign in is not available yet"
-          reason="Clerk is not configured on this deployment, so there is no way to sign in safely. Add the Clerk keys and sign-in will appear here."
-          configuration={[
-            'VITE_CLERK_PUBLISHABLE_KEY (web)',
-            'CLERK_SECRET_KEY (api)',
-            'CLERK_WEBHOOK_SECRET (api)',
-          ]}
-        />
+        <NotAvailableCard />
       )}
     </AuthShell>
   );

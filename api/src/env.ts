@@ -35,6 +35,15 @@ const envSchema = z.object({
   CLERK_JWT_KEY: optionalString,
   CLERK_WEBHOOK_SECRET: optionalString,
 
+  /** Billing. Checkout stays closed until all of these are set. */
+  POLAR_ACCESS_TOKEN: optionalString,
+  POLAR_WEBHOOK_SECRET: optionalString,
+  POLAR_SERVER: z.enum(['sandbox', 'production']).default('sandbox'),
+  POLAR_PRODUCT_CREATOR_MONTHLY: optionalString,
+  POLAR_PRODUCT_CREATOR_YEARLY: optionalString,
+  POLAR_PRODUCT_AGENCY_MONTHLY: optionalString,
+  POLAR_PRODUCT_AGENCY_YEARLY: optionalString,
+
   TOKEN_ENCRYPTION_KEY: optionalString,
   TOKEN_ENCRYPTION_KEY_VERSION: z.coerce.number().int().min(1).max(99).default(1),
 

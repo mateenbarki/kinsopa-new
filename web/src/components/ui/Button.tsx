@@ -2,25 +2,25 @@ import { forwardRef, type ButtonHTMLAttributes, type ReactNode } from 'react';
 import { Link } from 'react-router-dom';
 import { Loader2 } from 'lucide-react';
 
-type Variant = 'primary' | 'secondary' | 'ghost' | 'danger' | 'pink';
+type Variant = 'primary' | 'secondary' | 'ghost' | 'inverse' | 'danger';
 type Size = 'sm' | 'md' | 'lg';
 
 const BASE =
-  'inline-flex items-center justify-center gap-2 rounded-control font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-55 focus-visible:outline-2 focus-visible:outline-offset-2';
+  'inline-flex items-center justify-center gap-2 rounded-control font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-55 focus-visible:outline-2 focus-visible:outline-offset-2';
 
 const VARIANTS: Record<Variant, string> = {
-  // Deep green with white text is the primary action everywhere.
-  primary: 'bg-deep-green text-white hover:bg-[#0c5a3e] focus-visible:outline-deep-green',
-  secondary: 'border border-line bg-surface text-ink hover:bg-canvas focus-visible:outline-deep-green',
-  ghost: 'text-ink hover:bg-[#f1f2ee] focus-visible:outline-deep-green',
-  danger: 'bg-[#a3231f] text-white hover:bg-[#8c1d1a] focus-visible:outline-[#a3231f]',
-  pink: 'bg-deep-pink text-white hover:bg-[#9d1f58] focus-visible:outline-deep-pink',
+  // Black with white text is the primary action everywhere.
+  primary: 'bg-ink text-white hover:bg-[#2a302d]',
+  secondary: 'border border-line bg-surface text-ink hover:bg-soft',
+  ghost: 'text-ink hover:bg-soft',
+  inverse: 'bg-white text-ink hover:bg-soft focus-visible:outline-white',
+  danger: 'bg-[#a3231f] text-white hover:bg-[#8c1d1a]',
 };
 
 const SIZES: Record<Size, string> = {
   sm: 'h-8 px-3 text-[13px]',
   md: 'h-10 px-4 text-sm',
-  lg: 'h-11 px-5 text-[15px]',
+  lg: 'h-12 px-7 text-base',
 };
 
 interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {

@@ -2,7 +2,21 @@ import type { FastifyRequest } from 'fastify';
 import { hasPermission, type Permission, type Role } from '@kinsopa/shared';
 import { badRequest, forbidden } from '../lib/errors.js';
 import { requireMembership } from '../services/workspaces.js';
+import { requireSubscription } from '../services/subscriptions.js';
 import type { UserRow, WorkspaceRow } from '../db/schema.js';
+
+/**
+ * Everything except billing, settings and deletion needs the owner to have a
+ * plan. Invitations grow the team, so they count as product use.
+ */
+const PAID_PERMISSIONS: readonly Permission[] = [
+  'connection:read',
+  'connection:manage',
+  'post:read',
+  'post:write',
+  'post:delete',
+  'invitation:manage',
+];
 
 export interface WorkspaceAccessContext {
   user: UserRow;
@@ -27,6 +41,9 @@ export async function requireWorkspaceAccess(
   const access = await requireMembership(user.id, workspaceId);
   if (!hasPermission(access.role, permission)) {
     throw forbidden('Your role in this workspace does not allow that.');
+  }
+  if (PAID_PERMISSIONS.includes(permission)) {
+    await requireSubscription(access.workspace.ownerUserId);
   }
 
   return { user, workspace: access.workspace, role: access.role };

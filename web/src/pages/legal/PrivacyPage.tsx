@@ -38,8 +38,8 @@ export function PrivacyPage() {
         <p>
           Media files you upload are written to temporary disk, streamed or handed to the platforms as
           expiring signed URLs, and deleted as soon as every target has finished. A hard expiry removes
-          anything left after two hours, and a startup sweep removes orphans from a restart. There is no
-          media library, and no copy of your files is retained for us.
+          anything left after two hours, and a startup sweep removes orphans from a restart. We don’t keep a
+          copy.
         </p>
       </LegalSection>
 
@@ -55,7 +55,7 @@ export function PrivacyPage() {
         <ul className="list-disc space-y-1.5 pl-5">
           <li>Clerk — authentication and session management.</li>
           <li>The social platforms you connect, when you publish or refresh a connection.</li>
-          <li>Polar — payments and subscriptions, once billing is enabled.</li>
+          <li>Polar — payments and subscriptions.</li>
           <li>Our hosting providers, which process data on our instructions.</li>
         </ul>
         <p>We do not sell personal data.</p>
@@ -69,7 +69,7 @@ export function PrivacyPage() {
           Temporary media is removed automatically and never survives two hours.
         </p>
         <p>
-          See <a className="text-deep-green underline" href="/data-deletion">data deletion</a> for the
+          See <a className="text-ink underline" href="/data-deletion">data deletion</a> for the
           exact steps, including how to ask us to delete data on your behalf.
         </p>
       </LegalSection>
@@ -85,7 +85,7 @@ export function PrivacyPage() {
       <LegalSection title="Your rights">
         <p>
           You can access, correct, export or delete your data from Settings. For anything else, email{' '}
-          <a className="text-deep-green underline" href="mailto:privacy@kinsopa.com">
+          <a className="text-ink underline" href="mailto:privacy@kinsopa.com">
             privacy@kinsopa.com
           </a>
           . If you are in the EEA or UK, you also have the right to complain to your local supervisory
@@ -96,7 +96,7 @@ export function PrivacyPage() {
       <LegalSection title="Contact">
         <p>
           Kinsopa ·{' '}
-          <a className="text-deep-green underline" href="mailto:privacy@kinsopa.com">
+          <a className="text-ink underline" href="mailto:privacy@kinsopa.com">
             privacy@kinsopa.com
           </a>
         </p>

@@ -1,63 +1,33 @@
-import { useId } from 'react';
 import { Link } from 'react-router-dom';
+import { LOGO_PATH, LOGO_VIEWBOX } from './brand/logoPath';
 
-interface LogoProps {
-  /** Renders the wordmark next to the gradient mark. */
-  withWordmark?: boolean;
-  size?: number;
-  className?: string;
+/** The mark takes the text colour: black on light surfaces, white on dark. */
+export function Logo({
+  to,
+  size = 28,
+  tone = 'dark',
+  className = '',
+}: {
   to?: string;
-}
-
-/**
- * The brand mark is the only place the gradient appears outside onboarding and
- * the marketing hero. Green sits at the bottom, pink at the top.
- */
-export function Logo({ withWordmark = true, size = 28, className = '', to }: LogoProps) {
-  // Unique per instance: a gradient defined inside a hidden copy would not paint.
-  const gradientId = useId();
-  const mark = (
-    <span className="inline-flex items-center gap-2.5">
-      <svg
-        width={size}
-        height={size}
-        viewBox="0 0 32 32"
-        role="img"
-        aria-label="Kinsopa"
-        className="shrink-0"
-      >
-        <defs>
-          <linearGradient id={gradientId} x1="0" y1="1" x2="0" y2="0">
-            <stop offset="0%" stopColor="#2EBD7A" />
-            <stop offset="55%" stopColor="#F5C3A8" />
-            <stop offset="100%" stopColor="#F25C9A" />
-          </linearGradient>
-        </defs>
-        <rect width="32" height="32" rx="9" fill={`url(#${gradientId})`} />
-        <path
-          d="M11 9v14M11 16.4l6.4-7.4M11 16.4 18.2 23"
-          stroke="#17211D"
-          strokeWidth="2.6"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-          fill="none"
-        />
+  size?: number;
+  tone?: 'dark' | 'light';
+  className?: string;
+}) {
+  const content = (
+    <span className={`inline-flex items-center gap-2 ${tone === 'light' ? 'text-white' : 'text-black'}`}>
+      <svg viewBox={LOGO_VIEWBOX} width={size} height={size} fill="currentColor" aria-hidden="true">
+        <path d={LOGO_PATH} />
       </svg>
-      {withWordmark ? (
-        <span className="font-heading text-[17px] font-semibold tracking-tight text-ink">
-          Kinsopa
-        </span>
-      ) : null}
+      <span className="font-heading text-[19px] font-extrabold tracking-tight">Kinsopa</span>
     </span>
   );
 
   if (to) {
     return (
       <Link to={to} className={`inline-flex rounded-control ${className}`} aria-label="Kinsopa home">
-        {mark}
+        {content}
       </Link>
     );
   }
-
-  return <span className={className}>{mark}</span>;
+  return <span className={className}>{content}</span>;
 }

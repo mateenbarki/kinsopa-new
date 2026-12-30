@@ -6,12 +6,12 @@ const PAGES = {
   calendar: {
     title: 'Calendar',
     icon: CalendarDays,
-    description: 'Scheduling is not built yet. Posts are published when you choose to publish them.',
+    description: 'Planning posts ahead is on its way. For now, save a draft and come back to it.',
   },
   analytics: {
     title: 'Analytics',
     icon: BarChart3,
-    description: 'Analytics are not built yet. Kinsopa shows no sample or estimated numbers.',
+    description: 'Soon you’ll see how your posts perform, right here.',
   },
 };
 

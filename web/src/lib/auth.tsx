@@ -81,6 +81,7 @@ function ClerkBridge({ children }: { children: ReactNode }) {
 
 export function AuthProvider({ children }: { children: ReactNode }) {
   if (!publishableKey) {
+    console.warn('[admin] VITE_CLERK_PUBLISHABLE_KEY is not set, so sign-in is closed.');
     return <AuthContext.Provider value={UNCONFIGURED}>{children}</AuthContext.Provider>;
   }
 
@@ -89,7 +90,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       publishableKey={publishableKey}
       afterSignOutUrl="/"
       signInFallbackRedirectUrl="/app/home"
-      signUpFallbackRedirectUrl="/onboarding"
+      signUpFallbackRedirectUrl="/choose-plan"
     >
       <ClerkBridge>{children}</ClerkBridge>
     </ClerkProvider>

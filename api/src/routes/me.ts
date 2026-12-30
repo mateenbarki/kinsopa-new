@@ -6,8 +6,10 @@ import { db } from '../db/client.js';
 import { users } from '../db/schema.js';
 import { badRequest, unavailable } from '../lib/errors.js';
 import { deleteClerkUser } from '../auth/clerk.js';
-import { countOwnedWorkspaces, getPlan, workspaceLimitForUser } from '../services/limits.js';
-import { listWorkspacesForUser } from '../services/workspaces.js';
+import { countOwnedWorkspaces, getPlan } from '../services/limits.js';
+import { findSubscription, getEntitlement, toSubscriptionDTO } from '../services/subscriptions.js';
+import { revokeSubscription } from '../billing/polar.js';
+import { listWorkspacesForUser, toSummaries } from '../services/workspaces.js';
 import { recordAudit } from '../services/audit.js';
 
 const deleteAccountSchema = z.object({ confirm: z.string().max(20) });
@@ -16,11 +18,11 @@ export const meRoutes: FastifyPluginAsync = async (app) => {
   app.get('/v1/me', async (request): Promise<MeDTO> => {
     const user = await request.server.requireUser(request);
     const workspaces = await listWorkspacesForUser(user.id);
-    const workspaceLimit = await workspaceLimitForUser(user.id);
-    const workspacesUsed = await countOwnedWorkspaces(user.id);
-
-    const primary = workspaces[0];
-    const plan = await getPlan(primary?.planKey ?? 'free');
+    const entitlement = await getEntitlement(user.id);
+    const plan = entitlement.planKey ? await getPlan(entitlement.planKey) : null;
+    const summaries = await toSummaries(workspaces);
+    // Open on a workspace that is unlocked, if there is one.
+    const primary = summaries.find((workspace) => workspace.active) ?? summaries[0];
 
     return {
       user: {
@@ -29,22 +31,15 @@ export const meRoutes: FastifyPluginAsync = async (app) => {
         name: user.name,
         imageUrl: user.imageUrl,
       },
-      workspaces: workspaces.map((workspace) => ({
-        id: workspace.id,
-        name: workspace.name,
-        slug: workspace.slug,
-        role: workspace.role,
-        planKey: workspace.planKey,
-        createdAt: workspace.createdAt.toISOString(),
-      })),
+      workspaces: summaries,
       activeWorkspaceId: primary?.id ?? null,
       limits: {
-        workspaceLimit,
-        userLimit: plan.userLimit,
-        accountLimit: plan.accountLimit,
-        publishesPerMonth: plan.publishesPerMonth,
-        workspacesUsed,
+        workspaceLimit: plan?.workspaceLimit ?? 0,
+        userLimit: plan?.userLimit ?? 0,
+        accountLimit: plan?.accountLimit ?? 0,
+        workspacesUsed: await countOwnedWorkspaces(user.id),
       },
+      subscription: toSubscriptionDTO(entitlement),
     };
   });
 
@@ -57,6 +52,19 @@ export const meRoutes: FastifyPluginAsync = async (app) => {
       ]);
     }
 
+    // Billing must stop before the account that manages it disappears.
+    const subscription = await findSubscription(user.id);
+    if (subscription?.providerSubscriptionId && subscription.status !== 'canceled') {
+      try {
+        await revokeSubscription(subscription.providerSubscriptionId);
+      } catch (error) {
+        request.log.error({ error: (error as Error).message }, 'subscription could not be revoked');
+        throw unavailable(
+          'We couldn’t cancel your subscription just now, so nothing was deleted. Please try again shortly.',
+        );
+      }
+    }
+
     try {
       await deleteClerkUser(user.clerkId);
     } catch (error) {
@@ -65,7 +73,7 @@ export const meRoutes: FastifyPluginAsync = async (app) => {
         'Clerk user deletion failed',
       );
       throw unavailable(
-        'Your sign-in account could not be deleted yet, so nothing was removed. Try again shortly.',
+        'Your account could not be deleted yet. Please try again shortly.',
       );
     }
 

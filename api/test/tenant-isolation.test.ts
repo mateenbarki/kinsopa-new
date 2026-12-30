@@ -12,6 +12,7 @@ import { closeDatabase, db } from '../src/db/client.js';
 import { seedPlans } from '../src/db/seed.js';
 import { memberships, socialAccounts, users, workspaces } from '../src/db/schema.js';
 import { findUserByClerkId, upsertUserFromClerk } from '../src/services/users.js';
+import { setComplimentaryAccess } from '../src/services/subscriptions.js';
 
 const run = randomUUID();
 const clerkIds = { a: `test_a_${run}`, b: `test_b_${run}`, viewer: `test_v_${run}` };
@@ -45,6 +46,9 @@ beforeAll(async () => {
   ids.userA = await createUser(clerkIds.a);
   ids.userB = await createUser(clerkIds.b);
   ids.viewer = await createUser(clerkIds.viewer);
+  for (const clerkId of [clerkIds.a, clerkIds.b]) {
+    await setComplimentaryAccess(`${clerkId}@example.test`, true);
+  }
 
   ids.wsA = (await as('a', 'POST', '/v1/workspaces', { name: 'Alpha' })).json().workspace.id;
   ids.wsB = (await as('b', 'POST', '/v1/workspaces', { name: 'Bravo' })).json().workspace.id;

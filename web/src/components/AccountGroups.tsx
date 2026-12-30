@@ -106,7 +106,7 @@ export function AccountGroups({
           </form>
         ) : null}
         {accounts.length === 0 ? (
-          <p className="text-muted">Groups can be created once an account is connected.</p>
+          <p className="text-muted">Connect an account to make your first group.</p>
         ) : null}
       </CardBody>
     </Card>

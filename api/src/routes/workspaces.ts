@@ -11,28 +11,20 @@ import { conflict } from '../lib/errors.js';
 import {
   createWorkspace,
   deleteWorkspace,
-  getWorkspaceSummary,
   listWorkspacesForUser,
+  toSummaries,
   renameWorkspace,
 } from '../services/workspaces.js';
 import { getPlan, workspaceUsage } from '../services/limits.js';
 import { listMembers, leaveWorkspace, removeMember, updateMemberRole } from '../services/members.js';
 import { recordAudit } from '../services/audit.js';
+import { getEntitlement } from '../services/subscriptions.js';
 
 export const workspaceRoutes: FastifyPluginAsync = async (app) => {
   app.get('/v1/workspaces', async (request): Promise<{ workspaces: WorkspaceSummaryDTO[] }> => {
     const user = await request.server.requireUser(request);
     const rows = await listWorkspacesForUser(user.id);
-    return {
-      workspaces: rows.map((row) => ({
-        id: row.id,
-        name: row.name,
-        slug: row.slug,
-        role: row.role,
-        planKey: row.planKey,
-        createdAt: row.createdAt.toISOString(),
-      })),
-    };
+    return { workspaces: await toSummaries(rows) };
   });
 
   app.post('/v1/workspaces', async (request, reply) => {
@@ -49,38 +41,23 @@ export const workspaceRoutes: FastifyPluginAsync = async (app) => {
       ip: requestIp(request),
     });
 
-    return reply.code(201).send({
-      workspace: {
-        id: workspace.id,
-        name: workspace.name,
-        slug: workspace.slug,
-        role: 'owner',
-        planKey: workspace.planKey,
-        createdAt: workspace.createdAt.toISOString(),
-      },
-    });
+    const [summary] = await toSummaries([{ ...workspace, role: 'owner' }]);
+    return reply.code(201).send({ workspace: summary });
   });
 
   app.get('/v1/workspaces/:workspaceId', async (request) => {
     const { workspace } = await requireWorkspaceAccess(request, 'workspace:read');
-    const { plan } = await getWorkspaceSummary(workspace.id);
-    const usage = await workspaceUsage(workspace.id);
+    const { plan, usage } = await planAndUsage(workspace);
 
     return {
       workspace: {
         id: workspace.id,
         name: workspace.name,
         slug: workspace.slug,
-        planKey: workspace.planKey,
         createdAt: workspace.createdAt.toISOString(),
       },
       plan,
-      usage: {
-        ...usage,
-        accountLimit: plan.accountLimit,
-        userLimit: plan.userLimit,
-        publishesPerMonth: plan.publishesPerMonth,
-      },
+      usage,
     };
   });
 
@@ -191,17 +168,21 @@ export const workspaceRoutes: FastifyPluginAsync = async (app) => {
 
   app.get('/v1/workspaces/:workspaceId/usage', async (request) => {
     const { workspace } = await requireWorkspaceAccess(request, 'workspace:read');
-    const plan = await getPlan(workspace.planKey);
-    const usage = await workspaceUsage(workspace.id);
-    return {
-      usage: {
-        ...usage,
-        accountLimit: plan.accountLimit,
-        userLimit: plan.userLimit,
-        publishesPerMonth: plan.publishesPerMonth,
-        planKey: plan.key,
-        planName: plan.name,
-      },
-    };
+    const { plan, usage } = await planAndUsage(workspace);
+    return { usage: { ...usage, planKey: plan?.key ?? null, planName: plan?.name ?? null } };
   });
 };
+
+/** Plan is null when the owner has no subscription; limits then read as zero. */
+async function planAndUsage(workspace: { id: string; ownerUserId: string }) {
+  const { planKey } = await getEntitlement(workspace.ownerUserId);
+  const plan = planKey ? await getPlan(planKey) : null;
+  return {
+    plan,
+    usage: {
+      ...(await workspaceUsage(workspace.id)),
+      accountLimit: plan?.accountLimit ?? 0,
+      userLimit: plan?.userLimit ?? 0,
+    },
+  };
+}

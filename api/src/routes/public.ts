@@ -9,9 +9,6 @@ import {
 } from '@kinsopa/shared';
 import { listPlans } from '../services/limits.js';
 
-/** No publishing adapter exists yet, so credentials alone must not enable a platform. */
-const PHASE_FLAGS = { enabledByFlag: false };
-
 /**
  * Public capability information: limits, requirements and whether this
  * deployment can actually use a platform. Contains no secrets — only the names
@@ -20,7 +17,9 @@ const PHASE_FLAGS = { enabledByFlag: false };
 export const publicRoutes: FastifyPluginAsync = async (app) => {
   app.get('/v1/platforms', async (): Promise<{ platforms: PlatformStatusDTO[] }> => {
     const platforms = PLATFORM_KEYS.map((key) => {
-      const availability = platformAvailability(key, process.env, PHASE_FLAGS);
+      const availability = platformAvailability(key, process.env, {
+        enabledByFlag: PLATFORM_CAPABILITIES[key].live,
+      });
       return {
         ...availability,
         label: PLATFORM_CAPABILITIES[key].label,
@@ -37,7 +36,9 @@ export const publicRoutes: FastifyPluginAsync = async (app) => {
     const key = platform as keyof typeof PLATFORM_CAPABILITIES;
     return {
       capabilities: PLATFORM_CAPABILITIES[key],
-      availability: platformAvailability(key, process.env, PHASE_FLAGS),
+      availability: platformAvailability(key, process.env, {
+        enabledByFlag: PLATFORM_CAPABILITIES[key].live,
+      }),
     };
   });
 
@@ -52,7 +53,6 @@ export const publicRoutes: FastifyPluginAsync = async (app) => {
         workspaceLimit: plan.workspaceLimit,
         userLimit: plan.userLimit,
         accountLimit: plan.accountLimit,
-        publishesPerMonth: plan.publishesPerMonth,
         features: plan.features,
       })),
     };

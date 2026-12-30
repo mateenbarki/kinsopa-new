@@ -28,7 +28,7 @@ export function SettingsLayout() {
                 {section.label}
                 {isActive ? (
                   <span
-                    className="gradient-thread absolute inset-x-2 bottom-0 h-[3px] rounded-full"
+                    className="bg-ink absolute inset-x-2 bottom-0 h-[3px] rounded-full"
                     aria-hidden="true"
                   />
                 ) : null}

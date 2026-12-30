@@ -13,6 +13,7 @@ import { postRoutes } from './routes/posts.js';
 import { connectionRoutes } from './routes/connections.js';
 import { publicRoutes } from './routes/public.js';
 import { webhookRoutes } from './routes/webhooks.js';
+import { billingRoutes } from './routes/billing.js';
 import { invitationRoutes } from './routes/invitations.js';
 
 export interface BuildAppOptions {
@@ -94,6 +95,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
   await app.register(healthRoutes);
   await app.register(publicRoutes);
   await app.register(webhookRoutes);
+  await app.register(billingRoutes);
   await app.register(meRoutes);
   await app.register(workspaceRoutes);
   await app.register(postRoutes);

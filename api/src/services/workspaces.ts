@@ -1,10 +1,11 @@
 import { and, desc, eq, isNull } from 'drizzle-orm';
-import type { Role } from '@kinsopa/shared';
+import type { Role, WorkspaceSummaryDTO } from '@kinsopa/shared';
 import { db } from '../db/client.js';
 import { memberships, workspaces, type WorkspaceRow } from '../db/schema.js';
 import { forbidden, notFound } from '../lib/errors.js';
 import { randomToken } from '../lib/crypto.js';
-import { countOwnedWorkspaces, getPlan, workspaceLimitForUser } from './limits.js';
+import { countOwnedWorkspaces, getPlan } from './limits.js';
+import { getEntitlement, requireSubscription } from './subscriptions.js';
 
 export interface WorkspaceAccess {
   workspace: WorkspaceRow;
@@ -41,7 +42,7 @@ export async function listWorkspacesForUser(userId: string) {
       id: workspaces.id,
       name: workspaces.name,
       slug: workspaces.slug,
-      planKey: workspaces.planKey,
+      ownerUserId: workspaces.ownerUserId,
       createdAt: workspaces.createdAt,
       role: memberships.role,
     })
@@ -59,7 +60,8 @@ export async function createWorkspace(input: {
   name: string;
   ip?: string;
 }): Promise<WorkspaceRow> {
-  const limit = await workspaceLimitForUser(input.userId);
+  const plan = await getPlan(await requireSubscription(input.userId));
+  const limit = plan.workspaceLimit;
   const used = await countOwnedWorkspaces(input.userId);
   if (used >= limit) {
     throw forbidden(
@@ -74,7 +76,7 @@ export async function createWorkspace(input: {
   const workspace = await db.transaction(async (tx) => {
     const inserted = await tx
       .insert(workspaces)
-      .values({ name: input.name, slug, ownerUserId: input.userId, planKey: 'free' })
+      .values({ name: input.name, slug, ownerUserId: input.userId })
       .returning();
     const row = inserted[0];
     if (!row) throw new Error('Failed to create the workspace.');
@@ -89,6 +91,26 @@ export async function createWorkspace(input: {
   });
 
   return workspace;
+}
+
+/** Adds the owner's plan to each workspace, as the web app needs it. */
+export async function toSummaries(
+  rows: { id: string; name: string; slug: string; role: Role; ownerUserId: string; createdAt: Date }[],
+): Promise<WorkspaceSummaryDTO[]> {
+  return Promise.all(
+    rows.map(async (row) => {
+      const { active, planKey } = await getEntitlement(row.ownerUserId);
+      return {
+        id: row.id,
+        name: row.name,
+        slug: row.slug,
+        role: row.role,
+        planKey,
+        active,
+        createdAt: row.createdAt.toISOString(),
+      };
+    }),
+  );
 }
 
 /** Every workspace-scoped request goes through this. Non-members get a 404. */
@@ -112,18 +134,6 @@ export async function requireMembership(
   const row = rows[0];
   if (!row) throw notFound('Workspace not found.');
   return { workspace: row.workspace, role: row.role };
-}
-
-export async function getWorkspaceSummary(workspaceId: string) {
-  const rows = await db
-    .select()
-    .from(workspaces)
-    .where(and(eq(workspaces.id, workspaceId), isNull(workspaces.deletedAt)))
-    .limit(1);
-  const workspace = rows[0];
-  if (!workspace) throw notFound('Workspace not found.');
-  const plan = await getPlan(workspace.planKey);
-  return { workspace, plan };
 }
 
 export async function renameWorkspace(workspaceId: string, name: string): Promise<WorkspaceRow> {

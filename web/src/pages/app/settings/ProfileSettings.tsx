@@ -9,7 +9,7 @@ export function ProfileSettings() {
 
   return (
     <Card>
-      <CardHeader title="Profile" description="Your name, email and password are managed by Clerk." />
+      <CardHeader title="Profile" />
       <CardBody className="space-y-3 text-sm">
         <p className="font-medium text-ink">{user?.name ?? 'No name set'}</p>
         <p className="text-muted">{user?.email}</p>

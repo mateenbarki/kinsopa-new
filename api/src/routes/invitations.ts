@@ -11,6 +11,7 @@ import {
   revokeInvitation,
 } from '../services/invitations.js';
 import { recordAudit } from '../services/audit.js';
+import { requireSubscription } from '../services/subscriptions.js';
 
 function webOrigin(): string {
   return allowedOrigins[0] ?? 'http://localhost:3000';
@@ -45,7 +46,7 @@ export const invitationRoutes: FastifyPluginAsync = async (app) => {
 
     const invitation = await createInvitation({
       workspaceId: workspace.id,
-      planKey: workspace.planKey,
+      planKey: await requireSubscription(workspace.ownerUserId),
       actorUserId: user.id,
       email: body.email,
       role: body.role,

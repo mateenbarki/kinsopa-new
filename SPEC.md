@@ -15,7 +15,7 @@ per platform, and publishes to all of them at once.
 | 2 | Composer, media relay, validation, previews, text drafts | Not started |
 | 3 | OAuth and publishing for Facebook Pages and Instagram, progress, history, retry | Not started |
 | 4 | Threads and LinkedIn profiles | Not started |
-| 5 | Polar billing and limits | Not started |
+| 5 | Polar billing and limits | Built; not yet tested against Polar |
 | 6 | YouTube, then TikTok, Pinterest, X, one at a time | Not started |
 | Later | Do **not** build: scheduling, calendar, media library, analytics, AI captions, bulk tools, public API | Out of scope |
 
@@ -84,23 +84,12 @@ Store only text, metadata, per-platform status and live post links.
 
 ## DESIGN
 
-A calm, premium creative studio. The user's content is the most colourful thing on screen.
-
-Colours: brandGreen `#2EBD7A`, brandPink `#F25C9A`, deepGreen `#0F6B4A` (primary buttons,
-white text), deepPink `#B82567` (pink text), ink `#17211D`, muted `#66706B`, canvas
-`#FAFAF8`, surface `#FFFFFF`, line `#E7E8E3`.
-
-Brand gradient: green at BOTTOM, pink at TOP:
-`linear-gradient(to top, #2EBD7A, #F5C3A8, #F25C9A)`.
-Use only on logo, onboarding, marketing hero and a 3px "gradient thread" marking the
-selected nav item, active platform tab and publishing progress. No blue or purple theme,
-no glassmorphism, no decorative clutter.
-
-Type: Plus Jakarta Sans headings, Inter interface. 8px control radius, 12px cards, 1px
-borders, shadows only on overlays. Lucide icons; official platform marks per brand rules.
-
-Desktop first, fully usable at 360px. WCAG AA, keyboard access, visible focus. Status
-always uses icon plus text.
+White base, ink `#101312`, black primary buttons with white text. One bold colour moment:
+a soft glow behind the homepage product visual, pink `#F25C9A` into green `#2EBD7A`. No
+gradient text. Headings Plus Jakarta Sans 700–800 with tight tracking, body Inter. The logo
+is the supplied mark (`web/public/logo.svg`), solid black on light and white on dark.
+Official platform icons in brand colours; a platform is greyed and "Coming soon" until
+`live` is true in `shared/src/platforms.ts`. No technical or setup messages shown to users.
 
 ## NAVIGATION
 
@@ -217,21 +206,19 @@ provider event id)`, `audit_logs`.
 
 ## PAYMENTS (POLAR)
 
-Use Polar hosted checkout and customer portal, sandbox first. Link the Polar customer to
-the workspace. Grant or change access only from signature-verified, idempotent webhooks.
-Handle renewal, cancel, past due, refund and downgrade.
+Paid only: no free plan and no trial. Get started → sign up → choose plan → Polar checkout →
+app. Without an active subscription only billing, settings and account deletion are
+accessible, enforced on the server. Only signature-verified, idempotent Polar webhooks
+unlock access. Admins can grant complimentary access to testers and platform reviewers.
+A lapsed subscription disconnects and deletes nothing.
 
-Plans are database records, limits enforced server-side:
-
-| Plan | Price | Workspaces | Users | Accounts | Publishes |
+| Plan | Monthly | Yearly | Workspaces | Team | Accounts |
 | --- | --- | --- | --- | --- | --- |
-| Free | $0 | 1 | 1 | 3 | 10 / month |
-| Creator | $12 | 1 | 1 | 10 | unlimited under fair use |
-| Studio | $29 | 3 | 3 | 25 | unlimited under fair use |
-| Agency | $79 | 10 | 10 | 75 | unlimited under fair use |
+| Creator | $35 | $350 | 1 | 1 | 15 |
+| Agency | $99 | $990 | 10 | 10 | 99 |
 
-One publish = one post, however many accounts receive it. Yearly costs 10 months. Do not
-advertise scheduling, analytics or AI as included.
+Posts are unlimited under fair use. X posting, when enabled, has a monthly allowance. Do
+not advertise scheduling, analytics, API or bulk tools.
 
 ## PHASES
 

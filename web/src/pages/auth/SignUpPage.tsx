@@ -6,7 +6,7 @@ import { useReturnPath } from '../../lib/returnPath';
 
 export function SignUpPage() {
   const { configured, isSignedIn, isLoaded } = useAuthState();
-  const returnPath = useReturnPath('/onboarding');
+  const returnPath = useReturnPath('/choose-plan');
 
   if (configured && isLoaded && isSignedIn) {
     return <Navigate to={returnPath} replace />;
@@ -14,12 +14,12 @@ export function SignUpPage() {
 
   return (
     <AuthShell
-      title="Create your workspace"
-      subtitle="Free to start. 1 workspace, 3 accounts, 10 publishes a month."
+      title="Create your account"
+      subtitle="Then pick your plan."
       footer={
         <>
           Already have an account?{' '}
-          <Link to="/sign-in" className="font-medium text-deep-green hover:underline">
+          <Link to="/sign-in" className="font-medium text-ink hover:underline">
             Sign in
           </Link>
         </>
@@ -31,22 +31,14 @@ export function SignUpPage() {
             routing="path"
             path="/sign-up"
             signInUrl="/sign-in"
-            fallbackRedirectUrl="/onboarding"
+            forceRedirectUrl={returnPath}
             appearance={{
-              variables: { colorPrimary: '#0F6B4A', borderRadius: '8px' },
+              variables: { colorPrimary: '#101312', borderRadius: '8px' },
             }}
           />
         </div>
       ) : (
-        <NotAvailableCard
-          title="Sign up is not available yet"
-          reason="Clerk is not configured on this deployment, so accounts cannot be created. Add the Clerk keys and sign-up will appear here."
-          configuration={[
-            'VITE_CLERK_PUBLISHABLE_KEY (web)',
-            'CLERK_SECRET_KEY (api)',
-            'CLERK_WEBHOOK_SECRET (api)',
-          ]}
-        />
+        <NotAvailableCard />
       )}
       <p className="mt-4 text-center text-[12px] leading-5 text-muted">
         By continuing you agree to our{' '}

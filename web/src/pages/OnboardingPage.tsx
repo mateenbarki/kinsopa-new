@@ -1,7 +1,7 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { useEffect, useRef, useState } from 'react';
+import { Link, Navigate, useNavigate } from 'react-router-dom';
 import { ArrowLeft, ArrowRight, Check, CheckCircle2, ExternalLink } from 'lucide-react';
-import { PLATFORM_CAPABILITIES, PLATFORM_KEYS, type PlatformStatusDTO } from '@kinsopa/shared';
+import { PLATFORM_CAPABILITIES, PLATFORM_DISPLAY_ORDER } from '@kinsopa/shared';
 import { Logo } from '../components/Logo';
 import { Button } from '../components/ui/Button';
 import { TextArea, TextInput } from '../components/ui/Field';
@@ -11,10 +11,8 @@ import { useToast } from '../components/ui/Toast';
 import { useAuthState } from '../lib/auth';
 import { useWorkspaceState } from '../lib/workspace';
 import {
-  useConnections,
   useCreatePost,
   useCreateWorkspace,
-  usePlatforms,
 } from '../lib/queries';
 import { ApiClientError } from '../lib/api';
 
@@ -25,8 +23,6 @@ const STEPS = ['Workspace', 'Accounts', 'First post'] as const;
 export function OnboardingPage() {
   const { user } = useAuthState();
   const { workspaces, workspaceId, setWorkspaceId, me } = useWorkspaceState();
-  const { data: platformData } = usePlatforms();
-  const { data: connectionData } = useConnections(workspaceId);
   const createWorkspace = useCreateWorkspace();
   const createPost = useCreatePost(workspaceId);
   const toast = useToast();
@@ -55,14 +51,15 @@ export function OnboardingPage() {
     if (window.localStorage.getItem(STEP_KEY) === null && workspaces.length > 0) setStep(1);
   }, [me, workspaces.length]);
 
-  const accounts = connectionData?.accounts ?? [];
-  const platforms = useMemo<PlatformStatusDTO[]>(() => platformData?.platforms ?? [], [platformData]);
-  const availableCount = platforms.filter((platform) => platform.state === 'available').length;
 
   const finish = () => {
     window.localStorage.removeItem(STEP_KEY);
     navigate('/app/home', { replace: true });
   };
+
+  if (me && !me.subscription.active && workspaces.length === 0) {
+    return <Navigate to="/choose-plan" replace />;
+  }
 
   return (
     <div className="min-h-screen bg-canvas">
@@ -77,7 +74,7 @@ export function OnboardingPage() {
         </button>
       </header>
 
-      <div className="gradient-thread mx-auto h-[3px] w-full max-w-3xl rounded-full" aria-hidden="true" />
+      <div className="mx-auto h-px w-full max-w-3xl bg-line" aria-hidden="true" />
 
       <main className="mx-auto w-full max-w-3xl px-5 pb-20 pt-8">
         <p className="text-[12px] font-medium uppercase tracking-wide text-muted">
@@ -97,9 +94,9 @@ export function OnboardingPage() {
               <span
                 className={`flex size-6 shrink-0 items-center justify-center rounded-full border text-[11px] font-semibold ${
                   index < step
-                    ? 'border-deep-green bg-deep-green text-white'
+                    ? 'border-ink bg-ink text-white'
                     : index === step
-                      ? 'border-deep-green bg-surface text-deep-green'
+                      ? 'border-ink bg-surface text-ink'
                       : 'border-line bg-surface text-muted'
                 }`}
                 aria-current={index === step ? 'step' : undefined}
@@ -190,80 +187,30 @@ export function OnboardingPage() {
           {step === 1 ? (
             <div className="space-y-4">
               <p className="text-[13.5px] leading-6 text-muted">
-                Kinsopa uses each platform&apos;s official sign-in. We never ask for a social account
-                password.
-                {availableCount === 0
-                  ? ' No platform is configured on this deployment yet, so every connection shows “Not available yet” with the reason.'
-                  : null}
+                You’ll sign in on each platform’s own page. We never ask for a social password.
               </p>
 
-              <ul className="space-y-2">
-                {PLATFORM_KEYS.map((key) => {
+              <ul className="divide-y divide-line">
+                {PLATFORM_DISPLAY_ORDER.map((key) => {
                   const caps = PLATFORM_CAPABILITIES[key];
-                  const availability = platforms.find((platform) => platform.key === key);
-                  const connected = accounts.filter((account) => account.platform === key);
-                  const available = availability?.state === 'available';
-
                   return (
-                    <li key={key} className="rounded-control border border-line px-3.5 py-3">
-                      <div className="flex flex-wrap items-start gap-3">
-                        <PlatformMark platform={key} />
-                        <div className="min-w-0 flex-1">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <p className="text-[13.5px] font-medium text-ink">{caps.label}</p>
-                            {connected.length > 0 ? (
-                              <span className="rounded-full border border-[#c4e6d6] bg-[#f1faf6] px-2 py-0.5 text-[11px] font-medium text-deep-green">
-                                {connected.length} connected
-                              </span>
-                            ) : null}
-                          </div>
-                          <p className="mt-0.5 text-[12.5px] leading-5 text-muted">
-                            {caps.accountRequirement}
-                          </p>
-                          <p className="mt-1 text-[12px] leading-5 text-muted">
-                            Permissions: {caps.permissions.join(' · ')}
-                          </p>
-                        </div>
-                        <div className="shrink-0">
-                          {available ? (
-                            <Link
-                              to="/app/connections"
-                              className="inline-flex h-8 items-center gap-1.5 rounded-control border border-line px-3 text-[12.5px] font-medium text-ink hover:bg-canvas"
-                            >
-                              Connect
-                              <ExternalLink className="size-3.5" aria-hidden="true" />
-                            </Link>
-                          ) : (
-                            <span className="inline-flex flex-col items-end gap-0.5 text-right">
-                              <span className="text-[12px] font-medium text-muted">
-                                Not available yet
-                              </span>
-                              <span className="max-w-[220px] text-[11px] leading-4 text-muted">
-                                {availability?.reason ?? 'Checking configuration…'}
-                              </span>
-                            </span>
-                          )}
-                        </div>
+                    <li key={key} className="flex items-start gap-3 py-3">
+                      <PlatformMark platform={key} size={22} />
+                      <div className="min-w-0 flex-1">
+                        <p className="text-[13.5px] font-semibold text-ink">{caps.label}</p>
+                        <p className="text-[12.5px] leading-5 text-muted">{caps.accountRequirement}</p>
                       </div>
-                      {caps.approvalRequirement ? (
-                        <p className="mt-2 border-t border-line pt-2 text-[11.5px] leading-5 text-muted">
-                          {caps.approvalRequirement}
-                        </p>
-                      ) : null}
+                      <span className="shrink-0 text-xs font-semibold text-muted">
+                        {caps.live ? null : 'Coming soon'}
+                      </span>
                     </li>
                   );
                 })}
               </ul>
 
               <div className="flex flex-wrap items-center gap-2 pt-1">
-                <Button
-                  onClick={() => setStep(2)}
-                  iconRight={<ArrowRight className="size-4" aria-hidden="true" />}
-                >
+                <Button onClick={() => setStep(2)} iconRight={<ArrowRight className="size-4" aria-hidden="true" />}>
                   Continue
-                </Button>
-                <Button variant="ghost" onClick={() => setStep(2)}>
-                  Skip for now
                 </Button>
                 <Button variant="ghost" onClick={() => setStep(0)} icon={<ArrowLeft className="size-4" aria-hidden="true" />}>
                   Back
@@ -280,12 +227,8 @@ export function OnboardingPage() {
                 onChange={(event) => setPostBody(event.target.value)}
                 placeholder="What do you want to say?"
                 rows={5}
-                hint="Saved as a draft. Nothing is published until you click Publish."
+                hint="Saved as a draft. Nothing is published."
               />
-              <InfoNote>
-                The full composer — media, per-platform versions and publishing — arrives in the next
-                phase. Your draft saves text only; media is never stored.
-              </InfoNote>
               <div className="flex flex-wrap items-center gap-2">
                 <Button
                   loading={createPost.isPending}

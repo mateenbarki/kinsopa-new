@@ -39,7 +39,8 @@ export function extractBearerToken(header: string | undefined): string | null {
 /** Only used the first time we see a Clerk user, to fill in email and name. */
 export async function fetchClerkProfile(clerkUserId: string): Promise<ClerkProfile> {
   if (!clerk) {
-    throw unavailable('Sign in is not configured on this deployment yet.');
+    console.error('[auth] CLERK_SECRET_KEY is missing');
+    throw unavailable('Sign-in is unavailable right now. Please try again soon.');
   }
   try {
     const user = await clerk.users.getUser(clerkUserId);
@@ -54,7 +55,7 @@ export async function fetchClerkProfile(clerkUserId: string): Promise<ClerkProfi
     };
   } catch (error) {
     if (error instanceof ApiError) throw error;
-    throw unavailable('Could not load your profile from Clerk. Try again in a moment.');
+    throw unavailable('We couldn’t load your profile. Please try again in a moment.');
   }
 }
 

@@ -1,19 +1,23 @@
-export const PLAN_KEYS = ['free', 'creator', 'studio', 'agency'] as const;
+/** Paid plans only: there is no free plan and no trial. */
+export const PLAN_KEYS = ['creator', 'agency'] as const;
 
 export type PlanKey = (typeof PLAN_KEYS)[number];
+
+export type BillingInterval = 'month' | 'year';
 
 export interface PlanDefinition {
   key: PlanKey;
   name: string;
+  audience: string;
   /** Monthly price in cents. Yearly is always 10 months. */
   priceMonthlyCents: number;
   workspaceLimit: number;
-  /** Users per workspace. */
+  /** Team members across the subscriber's workspaces, including them. */
   userLimit: number;
+  /** Connected accounts across the subscriber's workspaces. */
   accountLimit: number;
-  /** Null means unlimited under fair use. */
-  publishesPerMonth: number | null;
   features: string[];
+  popular: boolean;
   sort: number;
 }
 
@@ -23,63 +27,36 @@ export interface PlanDefinition {
  */
 export const PLAN_DEFINITIONS: PlanDefinition[] = [
   {
-    key: 'free',
-    name: 'Free',
-    priceMonthlyCents: 0,
-    workspaceLimit: 1,
-    userLimit: 1,
-    accountLimit: 3,
-    publishesPerMonth: 10,
-    features: ['1 workspace', '1 user', '3 connected accounts', '10 publishes per month'],
-    sort: 1,
-  },
-  {
     key: 'creator',
     name: 'Creator',
-    priceMonthlyCents: 1200,
+    audience: 'For one person growing a brand',
+    priceMonthlyCents: 3500,
     workspaceLimit: 1,
     userLimit: 1,
-    accountLimit: 10,
-    publishesPerMonth: null,
+    accountLimit: 15,
     features: [
-      '1 workspace',
-      '1 user',
-      '10 connected accounts',
-      'Unlimited publishes under fair use',
+      '15 connected accounts',
+      'Several accounts per platform',
+      'Unlimited posts (fair use)',
+      'A custom version for every account',
+      'Images, video and carousels',
+      'Live previews',
+      'Publishing status and retry',
     ],
-    sort: 2,
-  },
-  {
-    key: 'studio',
-    name: 'Studio',
-    priceMonthlyCents: 2900,
-    workspaceLimit: 3,
-    userLimit: 3,
-    accountLimit: 25,
-    publishesPerMonth: null,
-    features: [
-      '3 workspaces',
-      '3 users per workspace',
-      '25 connected accounts',
-      'Unlimited publishes under fair use',
-    ],
-    sort: 3,
+    popular: true,
+    sort: 1,
   },
   {
     key: 'agency',
     name: 'Agency',
-    priceMonthlyCents: 7900,
+    audience: 'For teams and client work',
+    priceMonthlyCents: 9900,
     workspaceLimit: 10,
     userLimit: 10,
-    accountLimit: 75,
-    publishesPerMonth: null,
-    features: [
-      '10 workspaces',
-      '10 users per workspace',
-      '75 connected accounts',
-      'Unlimited publishes under fair use',
-    ],
-    sort: 4,
+    accountLimit: 99,
+    features: ['Everything in Creator', '99 connected accounts', '10 team members', '10 workspaces', 'Roles'],
+    popular: false,
+    sort: 2,
   },
 ];
 
@@ -88,8 +65,9 @@ export function yearlyPriceCents(monthlyCents: number): number {
 }
 
 export function formatPrice(cents: number): string {
-  return cents === 0 ? '$0' : `$${(cents / 100).toFixed(cents % 100 === 0 ? 0 : 2)}`;
+  return `$${(cents / 100).toFixed(cents % 100 === 0 ? 0 : 2)}`;
 }
 
-/** One publish = one post, however many accounts receive it. */
-export const PUBLISH_UNIT = 'post';
+export function isPlanKey(value: unknown): value is PlanKey {
+  return PLAN_KEYS.includes(value as PlanKey);
+}

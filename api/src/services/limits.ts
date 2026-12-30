@@ -1,4 +1,4 @@
-import { and, count, eq, gte, isNull, sql } from 'drizzle-orm';
+import { and, count, countDistinct, eq, gte, inArray, isNull, sql } from 'drizzle-orm';
 import { PLAN_DEFINITIONS, type PlanKey } from '@kinsopa/shared';
 import { db } from '../db/client.js';
 import { memberships, plans, socialAccounts, usageRecords, workspaces } from '../db/schema.js';
@@ -12,79 +12,16 @@ export interface EffectivePlan {
   workspaceLimit: number;
   userLimit: number;
   accountLimit: number;
-  publishesPerMonth: number | null;
 }
 
-const FALLBACK_PLAN: EffectivePlan = {
-  key: 'free',
-  name: 'Free',
-  priceMonthlyCents: 0,
-  features: PLAN_DEFINITIONS[0]!.features,
-  workspaceLimit: 1,
-  userLimit: 1,
-  accountLimit: 3,
-  publishesPerMonth: 10,
-};
-
-export async function getPlan(key: string): Promise<EffectivePlan> {
-  const rows = await db.select().from(plans).where(eq(plans.key, key)).limit(1);
-  const row = rows[0];
-  if (!row) {
-    const definition = PLAN_DEFINITIONS.find((plan) => plan.key === key);
-    if (!definition) return FALLBACK_PLAN;
-    return {
-      key: definition.key,
-      name: definition.name,
-      priceMonthlyCents: definition.priceMonthlyCents,
-      features: definition.features,
-      workspaceLimit: definition.workspaceLimit,
-      userLimit: definition.userLimit,
-      accountLimit: definition.accountLimit,
-      publishesPerMonth: definition.publishesPerMonth,
-    };
-  }
-  return {
-    key: row.key,
-    name: row.name,
-    priceMonthlyCents: row.priceMonthlyCents,
-    features: row.features,
-    workspaceLimit: row.workspaceLimit,
-    userLimit: row.userLimit,
-    accountLimit: row.accountLimit,
-    publishesPerMonth: row.publishesPerMonth,
-  };
+export async function getPlan(key: PlanKey): Promise<EffectivePlan> {
+  const [row] = await db.select().from(plans).where(eq(plans.key, key)).limit(1);
+  return row ?? PLAN_DEFINITIONS.find((plan) => plan.key === key)!;
 }
 
 export async function listPlans(): Promise<EffectivePlan[]> {
   const rows = await db.select().from(plans).orderBy(plans.sort);
-  if (rows.length === 0) return PLAN_DEFINITIONS.map((plan) => ({ ...plan }));
-  return rows.map((row) => ({
-    key: row.key,
-    name: row.name,
-    priceMonthlyCents: row.priceMonthlyCents,
-    features: row.features,
-    workspaceLimit: row.workspaceLimit,
-    userLimit: row.userLimit,
-    accountLimit: row.accountLimit,
-    publishesPerMonth: row.publishesPerMonth,
-  }));
-}
-
-/** The best plan across the workspaces a user owns sets how many they may create. */
-export async function workspaceLimitForUser(userId: string): Promise<number> {
-  const rows = await db
-    .select({ planKey: workspaces.planKey })
-    .from(workspaces)
-    .where(and(eq(workspaces.ownerUserId, userId), isNull(workspaces.deletedAt)));
-
-  if (rows.length === 0) return FALLBACK_PLAN.workspaceLimit;
-
-  let limit = 0;
-  for (const row of rows) {
-    const plan = await getPlan(row.planKey);
-    limit = Math.max(limit, plan.workspaceLimit);
-  }
-  return limit || FALLBACK_PLAN.workspaceLimit;
+  return rows.length > 0 ? rows : PLAN_DEFINITIONS;
 }
 
 export async function countOwnedWorkspaces(userId: string): Promise<number> {
@@ -105,6 +42,19 @@ export function startOfMonth(now = new Date()): Date {
   return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
 }
 
+/** Workspaces belonging to the same subscriber as this one. */
+function siblingWorkspaceIds(workspaceId: string) {
+  const owner = db
+    .select({ id: workspaces.ownerUserId })
+    .from(workspaces)
+    .where(eq(workspaces.id, workspaceId));
+  return db
+    .select({ id: workspaces.id })
+    .from(workspaces)
+    .where(and(inArray(workspaces.ownerUserId, owner), isNull(workspaces.deletedAt)));
+}
+
+/** Accounts and members count across the subscriber's workspaces; posts per workspace. */
 export async function workspaceUsage(workspaceId: string): Promise<WorkspaceUsage> {
   const [accountRows, memberRows, publishRows] = await Promise.all([
     db
@@ -112,11 +62,14 @@ export async function workspaceUsage(workspaceId: string): Promise<WorkspaceUsag
       .from(socialAccounts)
       .where(
         and(
-          eq(socialAccounts.workspaceId, workspaceId),
+          inArray(socialAccounts.workspaceId, siblingWorkspaceIds(workspaceId)),
           sql`${socialAccounts.status} <> 'disconnected'`,
         ),
       ),
-    db.select({ value: count() }).from(memberships).where(eq(memberships.workspaceId, workspaceId)),
+    db
+      .select({ value: countDistinct(memberships.userId) })
+      .from(memberships)
+      .where(inArray(memberships.workspaceId, siblingWorkspaceIds(workspaceId))),
     db
       .select({ value: count() })
       .from(usageRecords)
@@ -136,7 +89,7 @@ export async function workspaceUsage(workspaceId: string): Promise<WorkspaceUsag
   };
 }
 
-export async function assertCanAddAccount(workspaceId: string, planKey: string): Promise<void> {
+export async function assertCanAddAccount(workspaceId: string, planKey: PlanKey): Promise<void> {
   const plan = await getPlan(planKey);
   const usage = await workspaceUsage(workspaceId);
   if (usage.accounts >= plan.accountLimit) {
@@ -146,27 +99,12 @@ export async function assertCanAddAccount(workspaceId: string, planKey: string):
   }
 }
 
-export async function assertCanAddMember(workspaceId: string, planKey: string): Promise<void> {
+export async function assertCanAddMember(workspaceId: string, planKey: PlanKey): Promise<void> {
   const plan = await getPlan(planKey);
   const usage = await workspaceUsage(workspaceId);
   if (usage.members >= plan.userLimit) {
     throw forbidden(
-      `The ${plan.name} plan allows ${plan.userLimit} ${plan.userLimit === 1 ? 'member' : 'members'} per workspace.`,
+      `The ${plan.name} plan allows ${plan.userLimit} team ${plan.userLimit === 1 ? 'member' : 'members'}.`,
     );
   }
-}
-
-export async function assertCanPublish(workspaceId: string, planKey: string): Promise<void> {
-  const plan = await getPlan(planKey);
-  if (plan.publishesPerMonth == null) return;
-  const usage = await workspaceUsage(workspaceId);
-  if (usage.publishesThisMonth >= plan.publishesPerMonth) {
-    throw forbidden(
-      `The ${plan.name} plan includes ${plan.publishesPerMonth} publishes per month. Upgrade to keep publishing.`,
-    );
-  }
-}
-
-export function isPlanKey(value: string): value is PlanKey {
-  return PLAN_DEFINITIONS.some((plan) => plan.key === value);
 }

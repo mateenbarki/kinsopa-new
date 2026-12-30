@@ -23,7 +23,7 @@ export function UsageSettings() {
 
   const { usage } = detail.data;
   const rows = [
-    ['Publishes this month', usage.publishesThisMonth, usage.publishesPerMonth ?? 'Unlimited'],
+    ['Posts published this month', usage.publishesThisMonth, 'unlimited (fair use)'],
     ['Connected accounts', usage.accounts, usage.accountLimit],
     ['Members', usage.members, usage.userLimit],
     ['Workspaces you own', me.limits.workspacesUsed, me.limits.workspaceLimit],

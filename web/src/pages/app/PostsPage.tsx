@@ -58,7 +58,7 @@ export function PostsPage() {
     <>
       <PageHeader
         title="Posts"
-        description="Every post keeps its own per-account status. One failed account never hides a successful one."
+        description="Everything you’ve written and published."
       />
 
       <div className="mb-4 flex flex-wrap items-center gap-2">
@@ -97,7 +97,7 @@ export function PostsPage() {
             value={search}
             onChange={(event) => setSearch(event.target.value)}
             placeholder="Search post text"
-            className="w-full rounded-control border border-line bg-surface py-2 pl-9 pr-3 text-sm text-ink placeholder:text-muted/70 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-deep-green"
+            className="w-full rounded-control border border-line bg-surface py-2 pl-9 pr-3 text-sm text-ink placeholder:text-muted/70 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ink"
           />
         </div>
 
@@ -109,7 +109,7 @@ export function PostsPage() {
             id="platform-filter"
             value={platform}
             onChange={(event) => setPlatform(event.target.value)}
-            className="w-full rounded-control border border-line bg-surface px-3 py-2 text-sm text-ink focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-deep-green"
+            className="w-full rounded-control border border-line bg-surface px-3 py-2 text-sm text-ink focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ink"
           >
             <option value="">All platforms</option>
             {PLATFORM_KEYS.map((key) => (
@@ -138,28 +138,20 @@ export function PostsPage() {
             activeTab === 'published'
               ? 'Nothing published yet'
               : activeTab === 'failed'
-                ? 'No failures'
-                : activeTab === 'draft'
-                  ? 'No drafts yet'
-                  : 'No posts yet'
+                ? 'No failed posts'
+                : 'No posts yet'
           }
           description={
             activeTab === 'published'
-              ? 'Publishing arrives with the composer in the next phase. Kinsopa will never show a publish that did not happen.'
+              ? 'Your published posts and their links will show up here.'
               : activeTab === 'failed'
-                ? 'When a platform rejects a post, it appears here with the exact error and a manual retry.'
-                : 'Create a draft with your text. Per-platform versions and media come next.'
+                ? 'If a post doesn’t go through, you’ll find it here.'
+                : 'Write your first post and it will show up here.'
           }
           action={
-            activeTab === 'draft' || activeTab === 'all' ? (
-              <Button onClick={openCompose} icon={<Plus className="size-4" aria-hidden="true" />}>
-                Write a draft
-              </Button>
-            ) : (
-              <Link to="/app/connections" className="text-[13px] font-medium text-deep-green hover:underline">
-                Review connections
-              </Link>
-            )
+            <Button onClick={openCompose} icon={<Plus className="size-4" aria-hidden="true" />}>
+              Write a post
+            </Button>
           }
         />
       ) : null}
@@ -172,7 +164,7 @@ export function PostsPage() {
               post={post}
               onDuplicate={() =>
                 duplicate.mutate(post.id, {
-                  onSuccess: () => toast.success('Copied into a new draft. Media must be re-uploaded.'),
+                  onSuccess: () => toast.success('Copied into a new draft. Add your media again.'),
                   onError: (error) =>
                     toast.error(
                       error instanceof ApiClientError ? error.message : 'The post could not be copied.',
@@ -244,16 +236,11 @@ function PostRow({
                       href={variant.remoteUrl}
                       target="_blank"
                       rel="noreferrer noopener"
-                      className="inline-flex items-center gap-1 text-[12px] font-medium text-deep-green hover:underline"
+                      className="inline-flex items-center gap-1 text-[12px] font-medium text-ink hover:underline"
                     >
                       Live post
                       <ExternalLink className="size-3" aria-hidden="true" />
                     </a>
-                  ) : null}
-                  {variant.status === 'failed' ? (
-                    <span className="text-[11.5px] text-muted" title="Publishing arrives in the next phase">
-                      Retry (soon)
-                    </span>
                   ) : null}
                 </div>
               </li>
@@ -261,7 +248,7 @@ function PostRow({
           </ul>
         ) : (
           <p className="border-t border-line pt-2.5 text-[12px] text-muted">
-            No account versions — this draft has text only.
+            Text only.
           </p>
         )}
 
@@ -294,7 +281,7 @@ function PostRow({
           ) : null}
           {post.publishedAt ? (
             <span className="text-[11.5px] text-muted">
-              Deleting a live post on the platform is not supported yet.
+              To remove a live post, delete it on the platform.
             </span>
           ) : null}
         </div>

@@ -46,21 +46,20 @@ export function TermsPage() {
       <LegalSection title="Platforms and availability">
         <p>
           Publishing depends on third-party APIs, their review processes and their limits. A platform
-          that is not configured on your deployment shows “Not available yet” with the reason, and
-          cannot be published to. We do not guarantee that any platform will accept a post, and a
+          that is not open yet is marked “Coming soon” and cannot be published to. We do not guarantee that any platform will accept a post, and a
           platform may change its rules at any time.
         </p>
       </LegalSection>
 
       <LegalSection title="Plans and payment">
         <p>
-          Plan limits (workspaces, people, connected accounts and publishes per month) are enforced by
+          Plan limits (workspaces, team members and connected accounts) are enforced by
           the service. Paid plans are billed through Polar, monthly or yearly, and renew automatically
           until cancelled. Yearly billing is charged as ten months. Cancelling keeps your access until
-          the end of the paid period; after that the workspace moves to the Free plan limits.
+          the end of the paid period; after that publishing is locked until you subscribe again. Nothing is deleted.
         </p>
         <p>
-          Nothing in a paid plan includes scheduling, analytics or AI features — those are not built.
+          Plans do not include scheduling, analytics or AI features.
         </p>
       </LegalSection>
 
@@ -82,7 +81,7 @@ export function TermsPage() {
       <LegalSection title="Changes and contact">
         <p>
           We will post any material change to these terms on this page with a new date. Questions:{' '}
-          <a className="text-deep-green underline" href="mailto:hello@kinsopa.com">
+          <a className="text-ink underline" href="mailto:hello@kinsopa.com">
             hello@kinsopa.com
           </a>
           .

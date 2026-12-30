@@ -1,33 +1,23 @@
 import { PLATFORM_CAPABILITIES, type PlatformKey } from '@kinsopa/shared';
+import { PlatformIcon } from './brand/PlatformIcon';
 
-/**
- * Platform tiles use a neutral monogram rather than a redrawn logo. Official
- * brand marks must be dropped in as SVG assets under each platform's brand
- * guidelines before launch; nothing here imitates a logo.
- */
+/** A platform's mark with its name as alt text. */
 export function PlatformMark({
   platform,
-  size = 32,
+  size = 24,
   className = '',
 }: {
   platform: PlatformKey | string;
   size?: number;
   className?: string;
 }) {
-  const label =
-    platform in PLATFORM_CAPABILITIES
-      ? PLATFORM_CAPABILITIES[platform as PlatformKey].label
-      : platform;
+  if (!(platform in PLATFORM_CAPABILITIES)) return null;
+  const key = platform as PlatformKey;
+  const { label } = PLATFORM_CAPABILITIES[key];
 
   return (
-    <span
-      className={`inline-flex shrink-0 items-center justify-center rounded-[7px] border border-line bg-canvas font-heading font-semibold text-ink ${className}`}
-      style={{ width: size, height: size, fontSize: Math.round(size * 0.42) }}
-      role="img"
-      aria-label={label}
-      title={label}
-    >
-      {label.slice(0, 1).toUpperCase()}
+    <span className={`inline-flex shrink-0 ${className}`} role="img" aria-label={label} title={label}>
+      <PlatformIcon platform={key} size={size} />
     </span>
   );
 }

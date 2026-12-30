@@ -17,6 +17,24 @@ Create a PostgreSQL 16 database (a Northflank add-on works) and keep its connect
 4. Before each release, run as a one-off job from the same image:
    `node dist/db/migrate.js && node dist/db/seed.js`
 
+## Billing (Polar)
+
+1. In Polar (start in sandbox) create four recurring products: Creator $35/month and
+   $350/year, Agency $99/month and $990/year. No trial.
+2. Create an access token with checkout, customer session and subscription write scopes.
+3. Add a webhook to `https://api.kinsopa.com/v1/webhooks/polar` for all `subscription.*` events.
+4. Set on the API: `POLAR_ACCESS_TOKEN`, `POLAR_WEBHOOK_SECRET`, `POLAR_SERVER`
+   (`sandbox` or `production`), `POLAR_PRODUCT_CREATOR_MONTHLY`, `POLAR_PRODUCT_CREATOR_YEARLY`,
+   `POLAR_PRODUCT_AGENCY_MONTHLY`, `POLAR_PRODUCT_AGENCY_YEARLY`.
+
+Free access for testers and platform reviewers (they sign up first), run on the API service:
+
+```sh
+pnpm --filter @kinsopa/api complimentary grant someone@example.com   # or: revoke
+```
+
+In the production image: `node dist/scripts/access.js grant someone@example.com`.
+
 ## Web (Cloudflare)
 
 Build variables: `VITE_CLERK_PUBLISHABLE_KEY`, `VITE_API_URL=https://api.kinsopa.com`.

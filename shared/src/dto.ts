@@ -14,15 +14,29 @@ export interface WorkspaceSummaryDTO {
   name: string;
   slug: string;
   role: Role;
-  planKey: string;
+  /** Null when the workspace owner has no plan. */
+  planKey: string | null;
+  /** Whether the workspace owner's subscription unlocks it. */
+  active: boolean;
   createdAt: string;
+}
+
+export interface SubscriptionDTO {
+  active: boolean;
+  planKey: string | null;
+  /** Free access granted by an admin to testers and platform reviewers. */
+  complimentary: boolean;
+  status: string | null;
+  currentPeriodEnd: string | null;
+  cancelAtPeriodEnd: boolean;
+  /** True when there is a paid subscription that can be managed. */
+  manageable: boolean;
 }
 
 export interface LimitsDTO {
   workspaceLimit: number;
   userLimit: number;
   accountLimit: number;
-  publishesPerMonth: number | null;
   workspacesUsed: number;
 }
 
@@ -31,6 +45,7 @@ export interface MeDTO {
   workspaces: WorkspaceSummaryDTO[];
   activeWorkspaceId: string | null;
   limits: LimitsDTO;
+  subscription: SubscriptionDTO;
 }
 
 export interface MemberDTO {
@@ -99,7 +114,6 @@ export interface PostDTO {
 
 export interface UsageDTO {
   publishesThisMonth: number;
-  publishesPerMonth: number | null;
   accounts: number;
   accountLimit: number;
   members: number;
@@ -116,7 +130,6 @@ export interface PlanDTO {
   workspaceLimit: number;
   userLimit: number;
   accountLimit: number;
-  publishesPerMonth: number | null;
   features: string[];
 }
 

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
-import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
+import { Link, Navigate, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
+import { PLAN_DEFINITIONS } from '@kinsopa/shared';
 import {
   BarChart3,
   CalendarDays,
@@ -17,7 +18,6 @@ import {
 } from 'lucide-react';
 import { Logo } from '../Logo';
 import { Button } from '../ui/Button';
-import { NewDraftDialog } from '../NewDraftDialog';
 import { useAuthState } from '../../lib/auth';
 import { useWorkspaceState } from '../../lib/workspace';
 import { useCreateWorkspace } from '../../lib/queries';
@@ -62,7 +62,7 @@ function NavRow({ item, onNavigate }: { item: NavItem; onNavigate?: () => void }
         <>
           {isActive ? (
             <span
-              className="gradient-thread absolute inset-y-1.5 left-0 w-[3px] rounded-full"
+              className="bg-ink absolute inset-y-1.5 left-0 w-[3px] rounded-full"
               aria-hidden="true"
             />
           ) : null}
@@ -113,7 +113,7 @@ function WorkspaceSwitcher({ onNavigate }: { onNavigate?: () => void }) {
         aria-haspopup="menu"
         className="flex w-full items-center gap-2 rounded-control border border-line bg-surface px-2.5 py-2 text-left hover:bg-canvas"
       >
-        <span className="flex size-6 shrink-0 items-center justify-center rounded-[6px] bg-deep-green text-[11px] font-semibold text-white">
+        <span className="flex size-6 shrink-0 items-center justify-center rounded-[6px] bg-ink text-[11px] font-semibold text-white">
           {(workspace?.name ?? 'K').slice(0, 1).toUpperCase()}
         </span>
         <span className="min-w-0 flex-1">
@@ -219,7 +219,6 @@ function WorkspaceSwitcher({ onNavigate }: { onNavigate?: () => void }) {
 export function AppShell() {
   const { workspaceId, workspace, me } = useWorkspaceState();
   const { user, signOut } = useAuthState();
-  const [composeOpen, setComposeOpen] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
   const navigate = useNavigate();
   const location = useLocation();
@@ -228,7 +227,14 @@ export function AppShell() {
     setMoreOpen(false);
   }, [location.pathname]);
 
-  const usageLabel = workspace ? `${workspace.planKey} plan` : 'No workspace';
+  const openCompose = () => navigate('/app/compose');
+  const planName = PLAN_DEFINITIONS.find((plan) => plan.key === workspace?.planKey)?.name;
+
+  // Without a plan only Settings (billing, account deletion) opens. The API enforces it.
+  const locked = me && (workspace ? !workspace.active : !me.subscription.active);
+  if (locked && !location.pathname.startsWith('/app/settings')) {
+    return <Navigate to={workspace ? '/app/settings/billing' : '/choose-plan'} replace />;
+  }
 
   return (
     <div className="min-h-screen bg-canvas">
@@ -252,7 +258,7 @@ export function AppShell() {
         <div className="px-3 pt-3">
           <Button
             className="w-full"
-            onClick={() => setComposeOpen(true)}
+            onClick={openCompose}
             icon={<Plus className="size-4" aria-hidden="true" />}
           >
             Create
@@ -266,17 +272,9 @@ export function AppShell() {
         </nav>
 
         <div className="space-y-1 border-t border-line px-3 py-3">
-          <div className="mb-2 rounded-control bg-canvas px-3 py-2">
-            <div className="flex items-center justify-between text-[11px] text-muted">
-              <span className="capitalize">{usageLabel}</span>
-              <span>{workspace ? `${me?.limits.publishesPerMonth ?? '∞'} / mo` : '—'}</span>
-            </div>
-            <p className="mt-1 text-[11px] text-muted">
-              {workspace
-                ? `${me?.limits.workspacesUsed ?? 0} of ${me?.limits.workspaceLimit ?? 1} workspaces`
-                : 'Create a workspace to begin'}
-            </p>
-          </div>
+          <Link to="/app/settings/billing" className="mb-2 block rounded-control bg-soft px-3 py-2 text-xs text-muted">
+            {planName ? `${planName} plan` : 'No plan yet'}
+          </Link>
 
           <Link
             to="/app/settings/profile"
@@ -323,7 +321,7 @@ export function AppShell() {
 
       {/* Mobile top bar */}
       <header className="sticky top-0 z-20 flex items-center justify-between border-b border-line bg-surface/95 px-4 py-2.5 backdrop-blur lg:hidden">
-        <Logo to="/app/home" size={24} />
+        <Logo to="/app/home" />
         <div className="flex items-center gap-2">
           <span className="max-w-[140px] truncate text-[13px] font-medium text-ink">
             {workspace?.name ?? 'Kinsopa'}
@@ -341,7 +339,7 @@ export function AppShell() {
 
       <main id="main" className="px-4 pb-28 pt-5 sm:px-6 lg:ml-[248px] lg:px-10 lg:pb-16 lg:pt-8">
         <div className="mx-auto w-full max-w-5xl">
-          <Outlet context={{ openCompose: () => setComposeOpen(true) }} />
+          <Outlet context={{ openCompose }} />
         </div>
       </main>
 
@@ -356,8 +354,8 @@ export function AppShell() {
         <div className="flex items-center justify-center">
           <button
             type="button"
-            onClick={() => setComposeOpen(true)}
-            className="-mt-5 flex size-12 items-center justify-center rounded-full bg-deep-green text-white shadow-[0_8px_20px_-8px_rgba(15,107,74,0.7)]"
+            onClick={openCompose}
+            className="-mt-5 flex size-12 items-center justify-center rounded-full bg-ink text-white shadow-[0_8px_20px_-8px_rgba(16,19,18,0.6)]"
             aria-label="Create"
           >
             <Plus className="size-5" aria-hidden="true" />
@@ -410,7 +408,6 @@ export function AppShell() {
         </div>
       </Dialog>
 
-      <NewDraftDialog open={composeOpen} onClose={() => setComposeOpen(false)} workspaceId={workspaceId} />
     </div>
   );
 }
@@ -428,7 +425,7 @@ function MobileTab({ item }: { item: NavItem }) {
       {({ isActive }) => (
         <>
           {isActive ? (
-            <span className="gradient-thread absolute inset-x-4 top-0 h-[3px] rounded-full" aria-hidden="true" />
+            <span className="bg-ink absolute inset-x-4 top-0 h-[3px] rounded-full" aria-hidden="true" />
           ) : null}
           <item.icon className="size-5" aria-hidden="true" />
           {item.label}

@@ -1,126 +1,94 @@
-import { Link, Outlet } from 'react-router-dom';
+import { useEffect, useState } from 'react';
+import { Link, Outlet, useLocation } from 'react-router-dom';
+import { Menu, X } from 'lucide-react';
 import { Logo } from '../Logo';
 import { ButtonLink } from '../ui/Button';
 import { useAuthState } from '../../lib/auth';
+import { signUpPath } from '../../lib/planLinks';
 
-const FOOTER_LEGAL = [
+const NAV = [
+  { to: '/#how-it-works', label: 'How it works' },
+  { to: '/pricing', label: 'Pricing' },
+  { to: '/#faq', label: 'FAQ' },
+];
+
+const FOOTER = [
   { to: '/privacy', label: 'Privacy' },
   { to: '/terms', label: 'Terms' },
   { to: '/data-deletion', label: 'Data deletion' },
 ];
 
 export function MarketingLayout() {
-  const { configured, isSignedIn } = useAuthState();
+  const { isSignedIn } = useAuthState();
+  const location = useLocation();
+  const [menuOpen, setMenuOpen] = useState(false);
+  useEffect(() => setMenuOpen(false), [location]);
+
+  const links = NAV.map((item) => (
+    <Link key={item.to} to={item.to} className="py-2 hover:text-ink">
+      {item.label}
+    </Link>
+  ));
 
   return (
     <div className="flex min-h-screen flex-col bg-canvas">
-      <header className="sticky top-0 z-20 border-b border-line bg-canvas/95 backdrop-blur">
-        <div className="mx-auto flex w-full max-w-6xl items-center justify-between gap-4 px-5 py-3">
+      <header className="sticky top-0 z-30 border-b border-line bg-white/90 backdrop-blur">
+        <div className="mx-auto flex h-16 w-full max-w-6xl items-center justify-between gap-3 px-4 sm:px-5">
           <Logo to="/" />
-          <nav aria-label="Site" className="hidden items-center gap-6 text-[13.5px] text-muted sm:flex">
-            <Link to="/pricing" className="hover:text-ink">
-              Pricing
-            </Link>
-            <Link to="/data-deletion" className="hover:text-ink">
-              Data deletion
-            </Link>
+          <nav aria-label="Site" className="hidden gap-7 text-sm font-medium text-muted md:flex">
+            {links}
           </nav>
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-1 sm:gap-2">
             {isSignedIn ? (
               <ButtonLink to="/app/home" size="sm">
                 Open app
               </ButtonLink>
             ) : (
               <>
-                <Link
-                  to="/sign-in"
-                  className="rounded-control px-3 py-1.5 text-[13.5px] font-medium text-ink hover:bg-[#f1f2ee]"
-                >
+                <Link to="/sign-in" className="whitespace-nowrap px-2 py-1.5 text-sm font-semibold text-ink">
                   Sign in
                 </Link>
-                <ButtonLink to="/sign-up" size="sm">
-                  {configured ? 'Get started' : 'Get started'}
+                <ButtonLink to={signUpPath()} size="sm" className="whitespace-nowrap">
+                  Get started
                 </ButtonLink>
               </>
             )}
+            <button
+              type="button"
+              className="rounded-control p-1.5 text-ink md:hidden"
+              aria-label="Menu"
+              aria-expanded={menuOpen}
+              onClick={() => setMenuOpen((open) => !open)}
+            >
+              {menuOpen ? <X className="size-5" aria-hidden="true" /> : <Menu className="size-5" aria-hidden="true" />}
+            </button>
           </div>
         </div>
+        {menuOpen ? (
+          <nav aria-label="Site" className="flex flex-col border-t border-line px-5 py-2 text-sm font-medium text-muted md:hidden">
+            {links}
+          </nav>
+        ) : null}
       </header>
 
       <main className="flex-1">
         <Outlet />
       </main>
 
-      <footer className="border-t border-line bg-surface">
-        <div className="mx-auto flex w-full max-w-6xl flex-col gap-6 px-5 py-10 sm:flex-row sm:items-start sm:justify-between">
-          <div className="max-w-xs">
-            <Logo />
-            <p className="mt-3 text-[13px] leading-6 text-muted">
-              Your content. Everywhere. One calm place to write, adapt and publish to every social
-              account you manage.
-            </p>
-          </div>
-          <div className="flex flex-wrap gap-10 text-[13px]">
-            <div>
-              <h2 className="mb-2 font-heading text-[12px] font-semibold uppercase tracking-wide text-ink">
-                Product
-              </h2>
-              <ul className="space-y-1.5 text-muted">
-                <li>
-                  <Link to="/pricing" className="hover:text-ink">
-                    Pricing
-                  </Link>
-                </li>
-                <li>
-                  <Link to="/sign-up" className="hover:text-ink">
-                    Create an account
-                  </Link>
-                </li>
-                <li>
-                  <Link to="/sign-in" className="hover:text-ink">
-                    Sign in
-                  </Link>
-                </li>
-              </ul>
-            </div>
-            <div>
-              <h2 className="mb-2 font-heading text-[12px] font-semibold uppercase tracking-wide text-ink">
-                Legal
-              </h2>
-              <ul className="space-y-1.5 text-muted">
-                {FOOTER_LEGAL.map((item) => (
-                  <li key={item.to}>
-                    <Link to={item.to} className="hover:text-ink">
-                      {item.label}
-                    </Link>
-                  </li>
-                ))}
-              </ul>
-            </div>
-            <div>
-              <h2 className="mb-2 font-heading text-[12px] font-semibold uppercase tracking-wide text-ink">
-                Contact
-              </h2>
-              <ul className="space-y-1.5 text-muted">
-                <li>
-                  <a href="mailto:hello@kinsopa.com" className="hover:text-ink">
-                    hello@kinsopa.com
-                  </a>
-                </li>
-                <li>
-                  <a href="mailto:privacy@kinsopa.com" className="hover:text-ink">
-                    privacy@kinsopa.com
-                  </a>
-                </li>
-              </ul>
-            </div>
-          </div>
-        </div>
-        <div className="border-t border-line px-5 py-4">
-          <p className="mx-auto max-w-6xl text-[12px] text-muted">
-            © {new Date().getFullYear()} Kinsopa. Kinsopa is a publishing bridge: your media passes
-            through and is deleted — it is never kept in a library.
-          </p>
+      <footer className="border-t border-line">
+        <div className="mx-auto flex w-full max-w-6xl flex-col items-center justify-between gap-5 px-5 py-8 text-sm text-muted sm:flex-row">
+          <Logo />
+          <nav aria-label="Footer" className="flex flex-wrap justify-center gap-x-6 gap-y-2">
+            {FOOTER.map((item) => (
+              <Link key={item.to} to={item.to} className="hover:text-ink">
+                {item.label}
+              </Link>
+            ))}
+            <a href="mailto:hello@kinsopa.com" className="hover:text-ink">
+              Contact
+            </a>
+          </nav>
+          <p>© {new Date().getFullYear()} Kinsopa</p>
         </div>
       </footer>
     </div>

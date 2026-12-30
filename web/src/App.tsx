@@ -10,6 +10,9 @@ import { TermsPage } from './pages/legal/TermsPage';
 import { DataDeletionPage } from './pages/legal/DataDeletionPage';
 import { SignInPage } from './pages/auth/SignInPage';
 import { SignUpPage } from './pages/auth/SignUpPage';
+import { ChoosePlanPage } from './pages/ChoosePlanPage';
+import { BillingReturnPage } from './pages/BillingReturnPage';
+import { ComposePage } from './pages/app/ComposePage';
 import { OnboardingPage } from './pages/OnboardingPage';
 import { InvitePage } from './pages/InvitePage';
 import { NotFoundPage } from './pages/NotFoundPage';
@@ -26,11 +29,13 @@ import { UsageSettings } from './pages/app/settings/UsageSettings';
 import { DangerSettings } from './pages/app/settings/DangerSettings';
 
 export function App() {
-  const { pathname } = useLocation();
+  const { pathname, hash } = useLocation();
 
   useEffect(() => {
-    window.scrollTo(0, 0);
-  }, [pathname]);
+    const target = hash ? document.getElementById(hash.slice(1)) : null;
+    if (target) target.scrollIntoView();
+    else window.scrollTo(0, 0);
+  }, [pathname, hash]);
 
   return (
     <Routes>
@@ -47,11 +52,14 @@ export function App() {
       <Route path="sign-up/*" element={<SignUpPage />} />
 
       <Route element={<RequireAuth />}>
+        <Route path="choose-plan" element={<ChoosePlanPage />} />
+        <Route path="billing/return" element={<BillingReturnPage />} />
         <Route path="onboarding" element={<OnboardingPage />} />
         <Route path="invite/:token" element={<InvitePage />} />
         <Route path="app" element={<AppShell />}>
           <Route index element={<Navigate to="home" replace />} />
           <Route path="home" element={<HomePage />} />
+          <Route path="compose" element={<ComposePage />} />
           <Route path="posts" element={<PostsPage />} />
           <Route path="connections" element={<ConnectionsPage />} />
           <Route path="calendar" element={<ComingSoonPage page="calendar" />} />

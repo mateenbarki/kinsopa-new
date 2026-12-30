@@ -1,11 +1,12 @@
 import { and, desc, eq, isNull } from 'drizzle-orm';
-import type { Role } from '@kinsopa/shared';
+import type { PlanKey, Role } from '@kinsopa/shared';
 import { db } from '../db/client.js';
 import { invitations, memberships, users, workspaces } from '../db/schema.js';
 import { conflict, forbidden, notFound } from '../lib/errors.js';
 import { randomToken } from '../lib/crypto.js';
 import { assertCanAddMember } from './limits.js';
 import { findMember } from './members.js';
+import { requireSubscription } from './subscriptions.js';
 
 const INVITE_TTL_DAYS = 7;
 
@@ -35,7 +36,7 @@ export async function listInvitations(workspaceId: string): Promise<InvitationRe
 
 export async function createInvitation(input: {
   workspaceId: string;
-  planKey: string;
+  planKey: PlanKey;
   actorUserId: string;
   email: string;
   role: Role;
@@ -111,6 +112,12 @@ export async function acceptInvitation(input: {
   if (invitation.email.toLowerCase() !== input.userEmail.toLowerCase()) {
     throw forbidden('This invitation was sent to a different email address.');
   }
+
+  const [workspace] = await db
+    .select({ ownerUserId: workspaces.ownerUserId })
+    .from(workspaces)
+    .where(eq(workspaces.id, invitation.workspaceId));
+  await requireSubscription(workspace!.ownerUserId);
 
   const alreadyMember = await findMember(invitation.workspaceId, input.userId);
   if (alreadyMember) {
