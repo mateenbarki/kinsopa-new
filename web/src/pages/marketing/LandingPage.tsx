@@ -19,9 +19,8 @@ export function LandingPage() {
 
   return (
     <>
-      <section className="relative isolate overflow-x-clip px-5 pb-14 pt-5 text-center sm:pt-6">
-        <PlatformRow />
-        <h1 className="mx-auto mt-5 font-extrabold text-ink text-[40px] leading-[1.03] tracking-[-0.04em] md:text-[64px]">
+      <section className="relative isolate overflow-x-clip px-5 pb-12 pt-4 text-center sm:pt-6">
+        <h1 className="mx-auto font-extrabold text-ink text-[40px] leading-[1.03] tracking-[-0.04em] md:text-[60px]">
           <span className="block">Post once.</span> <span className="block">Show up everywhere.</span>
         </h1>
         <p className="mx-auto mt-3.5 max-w-xl text-base leading-7 text-muted md:text-lg">
@@ -36,7 +35,9 @@ export function LandingPage() {
           Get started
         </ButtonLink>
         <p className="mt-2.5 text-sm text-muted">From {FROM_PRICE} a month. Cancel anytime.</p>
-        <div className="mt-8">
+        <p className="mt-4 text-[11px] font-semibold uppercase tracking-[0.14em] text-muted">Publish to</p>
+        <PlatformRow className="mt-2" />
+        <div className="mt-6">
           <HeroDemo />
         </div>
       </section>

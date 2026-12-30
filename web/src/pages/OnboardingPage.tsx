@@ -94,7 +94,7 @@ export function OnboardingPage() {
               <span
                 className={`flex size-6 shrink-0 items-center justify-center rounded-full border text-[11px] font-semibold ${
                   index < step
-                    ? 'brand-gradient border-transparent text-ink'
+                    ? 'border-transparent bg-rose text-white'
                     : index === step
                       ? 'border-deep-pink bg-surface text-deep-pink'
                       : 'border-line bg-surface text-muted'

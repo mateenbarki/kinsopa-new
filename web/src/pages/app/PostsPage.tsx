@@ -75,7 +75,7 @@ export function PostsPage() {
               aria-selected={activeTab === item.key}
               onClick={() => setTab(item.key)}
               className={`rounded-control px-3 py-1.5 text-[13px] font-medium transition-colors ${
-                activeTab === item.key ? 'brand-gradient text-ink' : 'text-muted hover:text-ink'
+                activeTab === item.key ? 'bg-rose text-white' : 'text-muted hover:text-ink'
               }`}
             >
               {item.label}

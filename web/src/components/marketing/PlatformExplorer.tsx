@@ -35,15 +35,12 @@ export function PlatformExplorer() {
               onClick={() => setActive(key)}
               className={`flex items-center gap-2 rounded-control border px-3.5 py-2 text-[13px] font-semibold transition-colors ${
                 selected
-                  ? 'brand-gradient border-transparent text-ink shadow-[0_8px_18px_-12px_rgba(242,92,154,0.65)]'
+                  ? 'border-transparent bg-rose text-white'
                   : 'border-line bg-surface text-muted hover:bg-soft hover:text-ink'
               }`}
             >
               <PlatformIcon platform={key} size={16} />
               {PLATFORM_CAPABILITIES[key].label}
-              {PLATFORM_CAPABILITIES[key].live ? null : (
-                <span className="text-[10px] font-medium uppercase tracking-wide text-ink/70">Soon</span>
-              )}
             </button>
           );
         })}

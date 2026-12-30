@@ -107,7 +107,7 @@ function WorkspaceSwitcher({ onNavigate }: { onNavigate?: () => void }) {
         aria-haspopup="menu"
         className="flex w-full items-center gap-2 rounded-control border border-line bg-surface px-2.5 py-2 text-left hover:bg-canvas"
       >
-        <span className="brand-gradient flex size-6 shrink-0 items-center justify-center rounded-full text-[11px] font-semibold text-ink">
+        <span className="flex size-6 shrink-0 items-center justify-center rounded-full bg-rose text-[11px] font-semibold text-white">
           {(workspace?.name ?? 'K').slice(0, 1).toUpperCase()}
         </span>
         <span className="min-w-0 flex-1">
@@ -349,7 +349,7 @@ export function AppShell() {
           <button
             type="button"
             onClick={openCompose}
-            className="brand-gradient -mt-5 flex size-12 items-center justify-center rounded-full text-ink shadow-[0_10px_24px_-10px_rgba(242,92,154,0.6)]"
+            className="-mt-5 flex size-12 items-center justify-center rounded-full bg-rose text-white"
             aria-label="Create"
           >
             <Plus className="size-5" aria-hidden="true" />
@@ -419,7 +419,7 @@ function MobileTab({ item }: { item: NavItem }) {
       {({ isActive }) => (
         <>
           {isActive ? (
-            <span className="brand-gradient absolute inset-x-4 top-0 h-[3px] rounded-full" aria-hidden="true" />
+            <span className="absolute inset-x-4 top-0 h-[3px] rounded-full bg-rose" aria-hidden="true" />
           ) : null}
           <item.icon className="size-5" aria-hidden="true" />
           {item.label}

@@ -31,7 +31,7 @@ export function PricingCards({
               onClick={() => setBillingInterval(value)}
               className={`rounded-control px-4 py-1.5 text-[13px] font-semibold transition-colors ${
                 interval === value
-                  ? 'brand-gradient text-ink shadow-[0_8px_18px_-12px_rgba(242,92,154,0.65)]'
+                  ? 'bg-rose text-white'
                   : 'text-muted hover:text-ink'
               }`}
             >
@@ -50,7 +50,7 @@ export function PricingCards({
             <div className="flex items-center justify-between gap-2">
               <h3 className="text-xl text-ink">{plan.name}</h3>
               {plan.popular ? (
-                <span className="brand-gradient rounded-control px-3 py-1 text-[11px] font-semibold text-ink">Most popular</span>
+                <span className="rounded-control bg-rose px-3 py-1 text-[11px] font-semibold text-white">Most popular</span>
               ) : null}
             </div>
             <p className="mt-1 text-sm text-muted">{plan.audience}</p>

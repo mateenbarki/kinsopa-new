@@ -61,7 +61,7 @@ export function ComposePage() {
             role="tab"
             aria-selected={view === value}
             onClick={() => setView(value)}
-            className={`rounded-control py-1.5 text-[13px] font-semibold capitalize transition-colors ${view === value ? 'brand-gradient text-ink' : 'text-muted hover:text-ink'}`}
+            className={`rounded-control py-1.5 text-[13px] font-semibold capitalize transition-colors ${view === value ? 'bg-rose text-white' : 'text-muted hover:text-ink'}`}
           >
             {value}
           </button>
