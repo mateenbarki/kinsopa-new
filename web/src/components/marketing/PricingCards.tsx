@@ -22,15 +22,17 @@ export function PricingCards({
   return (
     <div>
       <div className="flex justify-center">
-        <div className="inline-flex rounded-full border border-line bg-surface p-1" role="group" aria-label="Billing period">
+        <div className="inline-flex rounded-control border border-line bg-surface p-1" role="group" aria-label="Billing period">
           {(['month', 'year'] as const).map((value) => (
             <button
               key={value}
               type="button"
               aria-pressed={interval === value}
               onClick={() => setBillingInterval(value)}
-              className={`rounded-full px-4 py-1.5 text-[13px] font-semibold ${
-                interval === value ? 'bg-ink text-white' : 'text-muted hover:text-ink'
+              className={`rounded-control px-4 py-1.5 text-[13px] font-semibold transition-colors ${
+                interval === value
+                  ? 'brand-gradient text-ink shadow-[0_8px_18px_-12px_rgba(242,92,154,0.65)]'
+                  : 'text-muted hover:text-ink'
               }`}
             >
               {value === 'month' ? 'Monthly' : 'Yearly · 2 months free'}
@@ -43,12 +45,12 @@ export function PricingCards({
         {PLAN_DEFINITIONS.map((plan) => (
           <article
             key={plan.key}
-            className={`flex flex-col rounded-3xl bg-surface p-6 text-left sm:p-7 ${plan.popular ? 'border-2 border-ink' : 'border border-line'}`}
+            className={`flex flex-col rounded-card bg-surface p-6 text-left sm:p-7 ${plan.popular ? 'border-2 border-deep-pink' : 'border border-line'}`}
           >
             <div className="flex items-center justify-between gap-2">
               <h3 className="text-xl text-ink">{plan.name}</h3>
               {plan.popular ? (
-                <span className="rounded-full bg-ink px-2.5 py-1 text-[11px] font-semibold text-white">Most popular</span>
+                <span className="brand-gradient rounded-control px-3 py-1 text-[11px] font-semibold text-ink">Most popular</span>
               ) : null}
             </div>
             <p className="mt-1 text-sm text-muted">{plan.audience}</p>
@@ -60,12 +62,12 @@ export function PricingCards({
             <ul className="mt-6 flex-1 space-y-2.5 text-sm text-ink">
               {plan.features.map((feature) => (
                 <li key={feature} className="flex items-start gap-2">
-                  <Check className="mt-0.5 size-4 shrink-0 text-brand-green" aria-hidden="true" />
+                  <Check className="mt-0.5 size-4 shrink-0 text-deep-green" aria-hidden="true" />
                   {feature}
                 </li>
               ))}
             </ul>
-            <PlatformRow size="small" note className="mt-6 border-t border-line pt-5" />
+            <PlatformRow size="small" className="mt-6 border-t border-line pt-5" />
           </article>
         ))}
       </div>

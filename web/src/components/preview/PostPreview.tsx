@@ -14,7 +14,7 @@ export interface PreviewProps {
 export function PostPreview(props: PreviewProps) {
   const Layout = LAYOUTS[props.platform];
   return (
-    <article className="overflow-hidden rounded-2xl border border-line bg-surface text-left shadow-[0_20px_50px_-30px_rgba(16,19,18,0.35)]">
+    <article className="overflow-hidden rounded-card border border-line bg-surface text-left shadow-[0_20px_50px_-30px_rgba(16,19,18,0.35)]">
       <Layout {...props} />
     </article>
   );
@@ -100,7 +100,7 @@ function Thread({ platform, name, text, image }: PreviewProps) {
       <Header platform={platform} name={name} detail="Now" />
       <div className="pb-3 pl-[46px]">
         <Text>{text}</Text>
-        {image ? <img src={image} alt="" className="ml-4 aspect-[4/5] w-3/5 rounded-xl object-cover" /> : null}
+        {image ? <img src={image} alt="" className="ml-4 aspect-[4/5] w-3/5 rounded-input object-cover" /> : null}
         <div className="flex gap-4 px-4 pt-3 text-muted" aria-hidden="true">
           <Heart className="size-4" />
           <MessageCircle className="size-4" />

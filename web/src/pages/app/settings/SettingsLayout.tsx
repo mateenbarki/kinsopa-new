@@ -14,26 +14,18 @@ export function SettingsLayout() {
   return (
     <>
       <PageHeader title="Settings" />
-      <nav aria-label="Settings" className="mb-5 flex flex-wrap gap-1 border-b border-line">
+      <nav aria-label="Settings" className="mb-5 flex flex-wrap gap-1">
         {SECTIONS.map((section) => (
           <NavLink
             key={section.to}
             to={section.to}
             className={({ isActive }) =>
-              `relative px-3 py-2 text-[13px] font-medium ${isActive ? 'text-ink' : 'text-muted hover:text-ink'}`
+              `rounded-control px-3 py-2 text-[13px] transition-colors ${
+                isActive ? 'bg-accent-soft font-semibold text-deep-pink' : 'font-medium text-muted hover:bg-soft hover:text-ink'
+              }`
             }
           >
-            {({ isActive }) => (
-              <>
-                {section.label}
-                {isActive ? (
-                  <span
-                    className="bg-ink absolute inset-x-2 bottom-0 h-[3px] rounded-full"
-                    aria-hidden="true"
-                  />
-                ) : null}
-              </>
-            )}
+            {section.label}
           </NavLink>
         ))}
       </nav>

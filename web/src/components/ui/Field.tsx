@@ -8,7 +8,7 @@ import {
 } from 'react';
 
 const CONTROL =
-  'w-full rounded-control border border-line bg-surface px-3 py-2 text-sm text-ink placeholder:text-muted/70 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ink disabled:bg-canvas disabled:text-muted';
+  'w-full rounded-input border border-line bg-surface px-3.5 py-2 text-sm text-ink placeholder:text-muted/70 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-deep-pink disabled:bg-canvas disabled:text-muted';
 
 interface FieldProps {
   label: string;
@@ -91,7 +91,7 @@ export const TextArea = forwardRef<HTMLTextAreaElement, TextAreaProps>(function 
         required={required}
         aria-invalid={error ? true : undefined}
         aria-describedby={error ? `${inputId}-error` : hint ? `${inputId}-hint` : undefined}
-        className={`${CONTROL} min-h-24 resize-y ${className}`}
+        className={`${CONTROL} min-h-24 resize-y rounded-textarea ${className}`}
         {...rest}
       />
     </Field>

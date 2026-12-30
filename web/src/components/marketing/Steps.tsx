@@ -14,7 +14,7 @@ export function Steps() {
       </Step>
       <Step number={2} title="Make each version fit">
         {(['x', 'threads'] as const).map((platform) => (
-          <div key={platform} className="rounded-lg border border-line bg-surface p-3">
+          <div key={platform} className="rounded-row border border-line bg-surface p-3">
             <div className="mb-1 flex items-center gap-2">
               <PlatformIcon platform={platform} size={14} />
               <span className="ml-auto text-[11px] tabular-nums text-muted">
@@ -46,7 +46,7 @@ export function Steps() {
 function Step({ number, title, children }: { number: number; title: string; children: ReactNode }) {
   return (
     <li>
-      <div className="flex min-h-[220px] flex-col justify-center gap-2 rounded-2xl bg-soft p-4">{children}</div>
+      <div className="flex min-h-[220px] flex-col justify-center gap-2 rounded-card bg-soft p-4">{children}</div>
       <h3 className="mt-4 text-lg text-ink">
         {number}. {title}
       </h3>
@@ -56,7 +56,7 @@ function Step({ number, title, children }: { number: number; title: string; chil
 
 function Row({ platform, detail }: { platform: PlatformKey; detail: ReactNode }) {
   return (
-    <div className="flex items-center gap-2.5 rounded-lg border border-line bg-surface px-3 py-2.5 text-xs">
+    <div className="flex items-center gap-2.5 rounded-row border border-line bg-surface px-3 py-2.5 text-xs">
       <PlatformIcon platform={platform} size={16} />
       <span className="font-semibold text-ink">{PLATFORM_CAPABILITIES[platform].label}</span>
       <span className="ml-auto text-muted">{detail}</span>

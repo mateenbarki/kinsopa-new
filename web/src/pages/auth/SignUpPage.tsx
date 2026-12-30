@@ -19,7 +19,7 @@ export function SignUpPage() {
       footer={
         <>
           Already have an account?{' '}
-          <Link to="/sign-in" className="font-medium text-ink hover:underline">
+          <Link to="/sign-in" className="font-medium text-deep-pink hover:underline">
             Sign in
           </Link>
         </>
@@ -33,7 +33,7 @@ export function SignUpPage() {
             signInUrl="/sign-in"
             forceRedirectUrl={returnPath}
             appearance={{
-              variables: { colorPrimary: '#101312', borderRadius: '8px' },
+              variables: { colorPrimary: '#B82567', borderRadius: '999px' },
             }}
           />
         </div>

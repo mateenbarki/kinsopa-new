@@ -61,7 +61,7 @@ export function ComposePage() {
             role="tab"
             aria-selected={view === value}
             onClick={() => setView(value)}
-            className={`rounded-[6px] py-1.5 text-[13px] font-semibold capitalize ${view === value ? 'bg-ink text-white' : 'text-muted'}`}
+            className={`rounded-control py-1.5 text-[13px] font-semibold capitalize transition-colors ${view === value ? 'brand-gradient text-ink' : 'text-muted hover:text-ink'}`}
           >
             {value}
           </button>
@@ -81,7 +81,7 @@ export function ComposePage() {
             ) : (
               <span className="text-muted">
                 No accounts connected yet.{' '}
-                <Link to="/app/connections" className="font-semibold text-ink underline">
+                <Link to="/app/connections" className="font-semibold text-deep-pink underline">
                   See platforms
                 </Link>
               </span>
@@ -112,7 +112,7 @@ export function ComposePage() {
                 aria-pressed={platform === key}
                 aria-label={`Preview for ${PLATFORM_CAPABILITIES[key].label}`}
                 onClick={() => setPlatform(key)}
-                className={`rounded-control border p-2 ${platform === key ? 'border-ink bg-surface' : 'border-transparent'}`}
+                className={`rounded-control border p-2 transition-colors ${platform === key ? 'border-deep-pink bg-surface' : 'border-transparent hover:bg-surface'}`}
               >
                 <PlatformIcon platform={key} size={18} />
               </button>

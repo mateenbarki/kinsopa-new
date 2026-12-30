@@ -69,7 +69,7 @@ export function PrivacyPage() {
           Temporary media is removed automatically and never survives two hours.
         </p>
         <p>
-          See <a className="text-ink underline" href="/data-deletion">data deletion</a> for the
+          See <a className="text-deep-pink underline" href="/data-deletion">data deletion</a> for the
           exact steps, including how to ask us to delete data on your behalf.
         </p>
       </LegalSection>
@@ -85,7 +85,7 @@ export function PrivacyPage() {
       <LegalSection title="Your rights">
         <p>
           You can access, correct, export or delete your data from Settings. For anything else, email{' '}
-          <a className="text-ink underline" href="mailto:privacy@kinsopa.com">
+          <a className="text-deep-pink underline" href="mailto:privacy@kinsopa.com">
             privacy@kinsopa.com
           </a>
           . If you are in the EEA or UK, you also have the right to complain to your local supervisory
@@ -96,7 +96,7 @@ export function PrivacyPage() {
       <LegalSection title="Contact">
         <p>
           Kinsopa ·{' '}
-          <a className="text-ink underline" href="mailto:privacy@kinsopa.com">
+          <a className="text-deep-pink underline" href="mailto:privacy@kinsopa.com">
             privacy@kinsopa.com
           </a>
         </p>

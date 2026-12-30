@@ -3,20 +3,28 @@
 @theme {
   --color-brand-green: #2ebd7a;
   --color-brand-pink: #f25c9a;
+  --color-peach: #f5c3a8;
   --color-deep-green: #0f6b4a;
   --color-deep-pink: #b82567;
+  --color-accent-soft: #fdf1f6;
   --color-ink: #101312;
   --color-muted: #5b625e;
   --color-canvas: #ffffff;
   --color-soft: #f6f7f5;
   --color-surface: #ffffff;
-  --color-line: #e6e8e5;
+  --color-line: #e7e8e3;
 
   --font-sans: "Inter Variable", ui-sans-serif, system-ui, -apple-system, sans-serif;
   --font-heading: "Plus Jakarta Sans Variable", ui-sans-serif, system-ui, sans-serif;
 
-  --radius-control: 8px;
-  --radius-card: 12px;
+  /* One set of radii for the whole product: pills for controls, 24px for cards. */
+  --radius-pill: 999px;
+  --radius-control: 999px;
+  --radius-row: 14px;
+  --radius-input: 16px;
+  --radius-textarea: 20px;
+  --radius-dropdown: 20px;
+  --radius-card: 24px;
 }
 
 @layer base {
@@ -42,9 +50,8 @@
   }
 
   :focus-visible {
-    outline: 2px solid var(--color-ink);
+    outline: 2px solid var(--color-deep-pink);
     outline-offset: 2px;
-    border-radius: 4px;
   }
 
   ::selection {
@@ -54,9 +61,9 @@
 }
 
 @layer utilities {
-  /* The brand gradient: green at the bottom, pink at the top. */
+  /* The brand gradient: green at the bottom, pink at the top, peach between. */
   .brand-gradient {
-    background-image: linear-gradient(to top, #2ebd7a, #f5c3a8, #f25c9a);
+    background-image: linear-gradient(to top, #2ebd7a, #f5c3a8 50%, #f25c9a);
   }
 
   /* The one bold colour moment: pink flowing down into green, behind the hero. */

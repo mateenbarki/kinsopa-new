@@ -54,18 +54,12 @@ function NavRow({ item, onNavigate }: { item: NavItem; onNavigate?: () => void }
       onClick={onNavigate}
       className={({ isActive }) =>
         `relative flex items-center gap-2.5 rounded-control py-2 pl-3.5 pr-2 text-[13.5px] transition-colors ${
-          isActive ? 'bg-[#f1f2ee] font-medium text-ink' : 'text-muted hover:bg-[#f6f7f3] hover:text-ink'
+          isActive ? 'bg-accent-soft font-semibold text-deep-pink' : 'text-muted hover:bg-soft hover:text-ink'
         }`
       }
     >
       {({ isActive }) => (
         <>
-          {isActive ? (
-            <span
-              className="bg-ink absolute inset-y-1.5 left-0 w-[3px] rounded-full"
-              aria-hidden="true"
-            />
-          ) : null}
           <item.icon className="size-4 shrink-0" aria-hidden="true" />
           <span className="flex-1">{item.label}</span>
           {item.comingSoon ? (
@@ -113,7 +107,7 @@ function WorkspaceSwitcher({ onNavigate }: { onNavigate?: () => void }) {
         aria-haspopup="menu"
         className="flex w-full items-center gap-2 rounded-control border border-line bg-surface px-2.5 py-2 text-left hover:bg-canvas"
       >
-        <span className="flex size-6 shrink-0 items-center justify-center rounded-[6px] bg-ink text-[11px] font-semibold text-white">
+        <span className="brand-gradient flex size-6 shrink-0 items-center justify-center rounded-full text-[11px] font-semibold text-ink">
           {(workspace?.name ?? 'K').slice(0, 1).toUpperCase()}
         </span>
         <span className="min-w-0 flex-1">
@@ -130,7 +124,7 @@ function WorkspaceSwitcher({ onNavigate }: { onNavigate?: () => void }) {
       {open ? (
         <div
           role="menu"
-          className="absolute left-0 right-0 top-[calc(100%+6px)] z-30 rounded-card border border-line bg-surface py-1.5 shadow-[0_14px_38px_-16px_rgba(23,33,29,0.35)]"
+          className="absolute left-0 right-0 top-[calc(100%+6px)] z-30 rounded-dropdown border border-line bg-surface p-1.5 shadow-[0_14px_38px_-16px_rgba(23,33,29,0.35)]"
         >
           {workspaces.map((item) => (
             <button
@@ -142,8 +136,8 @@ function WorkspaceSwitcher({ onNavigate }: { onNavigate?: () => void }) {
                 setOpen(false);
                 onNavigate?.();
               }}
-              className={`flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-[13px] hover:bg-canvas ${
-                item.id === workspace?.id ? 'font-medium text-ink' : 'text-muted'
+              className={`flex w-full items-center justify-between gap-2 rounded-row px-3 py-2 text-left text-[13px] hover:bg-soft ${
+                item.id === workspace?.id ? 'font-semibold text-ink' : 'text-muted'
               }`}
             >
               <span className="truncate">{item.name}</span>
@@ -161,7 +155,7 @@ function WorkspaceSwitcher({ onNavigate }: { onNavigate?: () => void }) {
               setOpen(false);
               setCreating(true);
             }}
-            className="flex w-full items-center gap-2 px-3 py-2 text-left text-[13px] text-ink hover:bg-canvas"
+            className="flex w-full items-center gap-2 rounded-row px-3 py-2 text-left text-[13px] text-ink hover:bg-soft"
           >
             <Plus className="size-3.5" aria-hidden="true" />
             New workspace
@@ -278,14 +272,14 @@ export function AppShell() {
 
           <Link
             to="/app/settings/profile"
-            className="flex items-center gap-2.5 rounded-control px-3 py-2 text-[13.5px] text-muted hover:bg-[#f6f7f3] hover:text-ink"
+            className="flex items-center gap-2.5 rounded-control px-3 py-2 text-[13.5px] text-muted hover:bg-soft hover:text-ink"
           >
             <Settings className="size-4" aria-hidden="true" />
             Settings
           </Link>
 
           <div className="flex items-center gap-2.5 rounded-control px-3 py-2">
-            <span className="flex size-7 shrink-0 items-center justify-center rounded-full bg-[#eef0ea] text-[11px] font-semibold text-ink">
+            <span className="flex size-7 shrink-0 items-center justify-center rounded-full bg-soft text-[11px] font-semibold text-ink">
               {user?.imageUrl ? (
                 <img src={user.imageUrl} alt="" className="size-7 rounded-full object-cover" />
               ) : (
@@ -311,7 +305,7 @@ export function AppShell() {
 
           <a
             href="mailto:feedback@kinsopa.com?subject=Kinsopa%20feedback"
-            className="flex items-center gap-2.5 rounded-control px-3 py-2 text-[13.5px] text-muted hover:bg-[#f6f7f3] hover:text-ink"
+            className="flex items-center gap-2.5 rounded-control px-3 py-2 text-[13.5px] text-muted hover:bg-soft hover:text-ink"
           >
             <MessageSquare className="size-4" aria-hidden="true" />
             Feedback
@@ -355,7 +349,7 @@ export function AppShell() {
           <button
             type="button"
             onClick={openCompose}
-            className="-mt-5 flex size-12 items-center justify-center rounded-full bg-ink text-white shadow-[0_8px_20px_-8px_rgba(16,19,18,0.6)]"
+            className="brand-gradient -mt-5 flex size-12 items-center justify-center rounded-full text-ink shadow-[0_10px_24px_-10px_rgba(242,92,154,0.6)]"
             aria-label="Create"
           >
             <Plus className="size-5" aria-hidden="true" />
@@ -418,14 +412,14 @@ function MobileTab({ item }: { item: NavItem }) {
       to={item.to}
       className={({ isActive }) =>
         `relative flex flex-col items-center justify-center gap-0.5 py-2 text-[11px] ${
-          isActive ? 'text-ink' : 'text-muted'
+          isActive ? 'font-semibold text-deep-pink' : 'text-muted'
         }`
       }
     >
       {({ isActive }) => (
         <>
           {isActive ? (
-            <span className="bg-ink absolute inset-x-4 top-0 h-[3px] rounded-full" aria-hidden="true" />
+            <span className="brand-gradient absolute inset-x-4 top-0 h-[3px] rounded-full" aria-hidden="true" />
           ) : null}
           <item.icon className="size-5" aria-hidden="true" />
           {item.label}
