@@ -1,0 +1,77 @@
+import { z } from 'zod';
+
+/**
+ * Empty strings are treated as absent: compose and dashboards both happily hand
+ * us `KEY=` and that must never count as configuration.
+ */
+const optionalString = z
+  .string()
+  .trim()
+  .optional()
+  .transform((value) => (value && value.length > 0 ? value : undefined));
+
+const csv = optionalString.transform((value) =>
+  value
+    ? value
+        .split(',')
+        .map((part) => part.trim())
+        .filter(Boolean)
+    : [],
+);
+
+const envSchema = z.object({
+  NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
+  PORT: z.coerce.number().int().min(1).max(65535).default(8787),
+  HOST: optionalString.transform((value) => value ?? '0.0.0.0'),
+
+  DATABASE_URL: z.string().min(1, 'DATABASE_URL is required.'),
+  DATABASE_POOL_MAX: z.coerce.number().int().min(1).max(50).default(10),
+
+  /** Origins allowed to call the API. Never a wildcard. */
+  WEB_ORIGIN: csv,
+  API_PUBLIC_URL: optionalString.transform((value) => value ?? 'http://localhost:8787'),
+
+  CLERK_SECRET_KEY: optionalString,
+  CLERK_JWT_KEY: optionalString,
+  CLERK_WEBHOOK_SECRET: optionalString,
+
+  TOKEN_ENCRYPTION_KEY: optionalString,
+  TOKEN_ENCRYPTION_KEY_VERSION: z.coerce.number().int().min(1).max(99).default(1),
+
+  MAX_UPLOAD_MB: z.coerce.number().int().min(1).max(2048).default(250),
+  MEDIA_TMP_DIR: optionalString.transform((value) => value ?? '/tmp/kinsopa-media'),
+  MIN_FREE_DISK_MB: z.coerce.number().int().min(0).default(512),
+
+  QUEUE_ENABLED: z
+    .enum(['0', '1'])
+    .default('0')
+    .transform((value) => value === '1'),
+
+  LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace']).default('info'),
+});
+
+export type Env = z.infer<typeof envSchema>;
+
+function load(): Env {
+  const parsed = envSchema.safeParse(process.env);
+  if (!parsed.success) {
+    const problems = parsed.error.issues
+      .map((issue) => `  - ${issue.path.join('.') || '(root)'}: ${issue.message}`)
+      .join('\n');
+    // Never echo values — only the names and what is wrong with them.
+    console.error(`Invalid environment configuration:\n${problems}`);
+    process.exit(1);
+  }
+  return parsed.data;
+}
+
+export const env = load();
+
+export const authConfigured = Boolean(env.CLERK_SECRET_KEY);
+export const webhookConfigured = Boolean(env.CLERK_WEBHOOK_SECRET);
+export const tokenEncryptionConfigured = Boolean(env.TOKEN_ENCRYPTION_KEY);
+
+/** Default origin used when WEB_ORIGIN is unset, so local dev still works. */
+export const allowedOrigins = env.WEB_ORIGIN.length
+  ? env.WEB_ORIGIN
+  : ['http://localhost:5173', 'http://localhost:3000'];

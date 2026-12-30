@@ -1,0 +1,479 @@
+/**
+ * One capability config for every platform.
+ *
+ * The web composer reads this to show live checks; the API imports the same
+ * object to reject invalid variants server-side. Numbers here are the limits we
+ * enforce, not a copy of any marketing page: each adapter re-verifies its own
+ * numbers against the platform's current documentation when that adapter is
+ * built (phase 3+), and changing them here changes both sides at once.
+ */
+
+export const PLATFORM_KEYS = [
+  'facebook',
+  'instagram',
+  'threads',
+  'linkedin',
+  'youtube',
+  'tiktok',
+  'x',
+  'pinterest',
+] as const;
+
+export type PlatformKey = (typeof PLATFORM_KEYS)[number];
+
+export type PlatformAvailabilityState = 'available' | 'not_configured' | 'coming_soon';
+
+export interface MediaRule {
+  /** How many files the platform accepts in one post. */
+  min: number;
+  max: number;
+  /** MIME types accepted, `image/*` style prefixes allowed. */
+  mimeTypes: string[];
+  /** Hard per-file byte limit. */
+  maxBytesPerFile: number;
+  /** Aspect ratio range as width:height, e.g. { min: 0.8, max: 1.91 }. */
+  aspect?: { min: number; max: number };
+  /** Duration bounds for video, in seconds. */
+  durationSec?: { min: number; max: number };
+  /** True when the platform requires a JPEG re-encode. */
+  requiresJpeg?: boolean;
+}
+
+export interface PlatformCapabilities {
+  key: PlatformKey;
+  label: string;
+  /** Shorter label for chips and tabs. */
+  shortLabel: string;
+  /** What the user must have on the platform before connecting. */
+  accountRequirement: string;
+  /** Scopes requested during OAuth. */
+  scopes: string[];
+  /** Permissions shown in plain language during onboarding. */
+  permissions: string[];
+  /** Extra approval the platform requires before the feature works. */
+  approvalRequirement: string | null;
+  /** Environment variables that must be present for the adapter to run. */
+  envKeys: string[];
+  text: {
+    maxChars: number;
+    maxHashtags: number;
+    supportsLinks: boolean;
+    /** Shown when a link is not clickable on this platform. */
+    linkNote: string | null;
+  };
+  media: {
+    /** True when the platform can publish without media. */
+    allowsTextOnly: boolean;
+    images: MediaRule | null;
+    video: MediaRule | null;
+    /** Mixing images and video in one post is never supported. */
+    notes: string[];
+  };
+  limits: {
+    postsPer24h: number | null;
+    /** Things the user should know before publishing. */
+    notes: string[];
+  };
+  supports: {
+    /** Live-post editing and deletion are only advertised when an adapter has them. */
+    editPublished: boolean;
+    deletePublished: boolean;
+  };
+}
+
+const MB = 1024 * 1024;
+const GB = 1024 * MB;
+
+export const PLATFORM_CAPABILITIES: Record<PlatformKey, PlatformCapabilities> = {
+  facebook: {
+    key: 'facebook',
+    label: 'Facebook',
+    shortLabel: 'Facebook',
+    accountRequirement: 'A Facebook Page you are an admin of. Personal profiles are not supported.',
+    scopes: ['pages_show_list', 'pages_read_engagement', 'pages_manage_posts'],
+    permissions: [
+      'List the Pages you manage',
+      'Read engagement on your Pages',
+      'Create posts on your Pages',
+    ],
+    approvalRequirement: null,
+    envKeys: ['FACEBOOK_APP_ID', 'FACEBOOK_APP_SECRET'],
+    text: {
+      maxChars: 63206,
+      maxHashtags: 30,
+      supportsLinks: true,
+      linkNote: null,
+    },
+    media: {
+      allowsTextOnly: true,
+      images: {
+        min: 1,
+        max: 10,
+        mimeTypes: ['image/jpeg', 'image/png', 'image/webp'],
+        maxBytesPerFile: 10 * MB,
+      },
+      video: {
+        min: 1,
+        max: 1,
+        mimeTypes: ['video/mp4', 'video/quicktime'],
+        maxBytesPerFile: 4 * GB,
+        durationSec: { min: 1, max: 14400 },
+      },
+      notes: ['Images and video cannot be combined in one Facebook post.'],
+    },
+    limits: {
+      postsPer24h: null,
+      notes: ['Pages only — a personal profile cannot be posted to through the API.'],
+    },
+    supports: { editPublished: false, deletePublished: false },
+  },
+
+  instagram: {
+    key: 'instagram',
+    label: 'Instagram',
+    shortLabel: 'Instagram',
+    accountRequirement:
+      'A professional account (Business or Creator) linked to a Facebook Page.',
+    scopes: ['instagram_basic', 'instagram_content_publish', 'pages_show_list'],
+    permissions: [
+      'Read your Instagram professional account',
+      'Create media on your behalf',
+      'See the Pages linked to your account',
+    ],
+    approvalRequirement:
+      'Instagram content publishing requires Meta app review before non-test accounts can publish.',
+    envKeys: ['INSTAGRAM_APP_ID', 'INSTAGRAM_APP_SECRET'],
+    text: {
+      maxChars: 2200,
+      maxHashtags: 30,
+      supportsLinks: false,
+      linkNote: 'Links in an Instagram caption are not clickable. Add the link in your bio.',
+    },
+    media: {
+      allowsTextOnly: false,
+      images: {
+        min: 1,
+        max: 10,
+        mimeTypes: ['image/jpeg'],
+        maxBytesPerFile: 8 * MB,
+        aspect: { min: 0.8, max: 1.91 },
+        requiresJpeg: true,
+      },
+      video: {
+        min: 1,
+        max: 1,
+        mimeTypes: ['video/mp4', 'video/quicktime'],
+        maxBytesPerFile: 100 * MB,
+        durationSec: { min: 3, max: 900 },
+        aspect: { min: 0.01, max: 1.91 },
+      },
+      notes: [
+        'Instagram requires JPEG images — PNG and WebP are converted before upload.',
+        'Every Instagram post needs at least one image or video.',
+      ],
+    },
+    limits: {
+      postsPer24h: 100,
+      notes: ['Carousels count as one post and can hold 2–10 items.'],
+    },
+    supports: { editPublished: false, deletePublished: false },
+  },
+
+  threads: {
+    key: 'threads',
+    label: 'Threads',
+    shortLabel: 'Threads',
+    accountRequirement: 'A Threads account. Profiles are public or private as you set them there.',
+    scopes: ['threads_basic', 'threads_content_publish'],
+    permissions: ['Read your Threads profile', 'Create posts on your behalf'],
+    approvalRequirement: null,
+    envKeys: ['THREADS_APP_ID', 'THREADS_APP_SECRET'],
+    text: {
+      maxChars: 500,
+      maxHashtags: 1,
+      supportsLinks: true,
+      linkNote: null,
+    },
+    media: {
+      allowsTextOnly: true,
+      images: {
+        min: 1,
+        max: 20,
+        mimeTypes: ['image/jpeg', 'image/png', 'image/webp'],
+        maxBytesPerFile: 8 * MB,
+      },
+      video: {
+        min: 1,
+        max: 1,
+        mimeTypes: ['video/mp4', 'video/quicktime'],
+        maxBytesPerFile: 500 * MB,
+        durationSec: { min: 1, max: 300 },
+      },
+      notes: ['A carousel holds 2–20 items.'],
+    },
+    limits: {
+      postsPer24h: 250,
+      notes: ['500 characters per post, including hashtags.'],
+    },
+    supports: { editPublished: false, deletePublished: false },
+  },
+
+  linkedin: {
+    key: 'linkedin',
+    label: 'LinkedIn',
+    shortLabel: 'LinkedIn',
+    accountRequirement:
+      'Your personal LinkedIn profile. Company Pages need Community Management API approval.',
+    scopes: ['w_member_social', 'openid', 'profile'],
+    permissions: ['Read your basic profile', 'Create posts on your profile'],
+    approvalRequirement:
+      'Posting to LinkedIn Company Pages requires Community Management API approval.',
+    envKeys: ['LINKEDIN_CLIENT_ID', 'LINKEDIN_CLIENT_SECRET'],
+    text: {
+      maxChars: 3000,
+      maxHashtags: 5,
+      supportsLinks: true,
+      linkNote: null,
+    },
+    media: {
+      allowsTextOnly: true,
+      images: {
+        min: 1,
+        max: 20,
+        mimeTypes: ['image/jpeg', 'image/png', 'image/gif'],
+        maxBytesPerFile: 10 * MB,
+      },
+      video: {
+        min: 1,
+        max: 1,
+        mimeTypes: ['video/mp4'],
+        maxBytesPerFile: 200 * MB,
+        durationSec: { min: 3, max: 900 },
+      },
+      notes: ['Images and video cannot be combined in one LinkedIn post.'],
+    },
+    limits: {
+      postsPer24h: null,
+      notes: ['Access tokens expire after 60 days — Kinsopa prompts you to reconnect.'],
+    },
+    supports: { editPublished: false, deletePublished: false },
+  },
+
+  youtube: {
+    key: 'youtube',
+    label: 'YouTube',
+    shortLabel: 'YouTube',
+    accountRequirement: 'A YouTube channel on the Google account you connect.',
+    scopes: ['https://www.googleapis.com/auth/youtube.upload'],
+    permissions: ['Upload videos to your channel'],
+    approvalRequirement:
+      'The Google Cloud project must have the YouTube Data API v3 enabled and be verified for uploads beyond test users.',
+    envKeys: ['YOUTUBE_CLIENT_ID', 'YOUTUBE_CLIENT_SECRET'],
+    text: {
+      maxChars: 5000,
+      maxHashtags: 15,
+      supportsLinks: true,
+      linkNote: null,
+    },
+    media: {
+      allowsTextOnly: false,
+      images: null,
+      video: {
+        min: 1,
+        max: 1,
+        mimeTypes: ['video/mp4', 'video/quicktime', 'video/webm'],
+        maxBytesPerFile: 128 * GB,
+        durationSec: { min: 1, max: 43200 },
+      },
+      notes: ['Video only. Visibility and "made for kids" must be set explicitly.'],
+    },
+    limits: {
+      postsPer24h: null,
+      notes: ['Uploads share one daily quota of 10,000 units across the whole project.'],
+    },
+    supports: { editPublished: false, deletePublished: false },
+  },
+
+  tiktok: {
+    key: 'tiktok',
+    label: 'TikTok',
+    shortLabel: 'TikTok',
+    accountRequirement: 'A TikTok account. Photo posts need media hosted on our verified domain.',
+    scopes: ['user.info.basic', 'video.publish', 'video.upload'],
+    permissions: ['Read your profile nickname and avatar', 'Upload and post videos'],
+    approvalRequirement:
+      'Unaudited TikTok apps can only post privately (SELF_ONLY). Public posting needs TikTok approval.',
+    envKeys: ['TIKTOK_CLIENT_KEY', 'TIKTOK_CLIENT_SECRET'],
+    text: {
+      maxChars: 2200,
+      maxHashtags: 20,
+      supportsLinks: false,
+      linkNote: 'TikTok captions do not carry clickable links.',
+    },
+    media: {
+      allowsTextOnly: false,
+      images: {
+        min: 1,
+        max: 35,
+        mimeTypes: ['image/jpeg', 'image/png', 'image/webp'],
+        maxBytesPerFile: 20 * MB,
+      },
+      video: {
+        min: 1,
+        max: 1,
+        mimeTypes: ['video/mp4', 'video/quicktime'],
+        maxBytesPerFile: 4 * GB,
+        durationSec: { min: 1, max: 600 },
+      },
+      notes: [
+        'Privacy must be chosen explicitly for every TikTok post.',
+        'By posting, you agree to TikTok\'s Music Usage Confirmation.',
+      ],
+    },
+    limits: {
+      postsPer24h: null,
+      notes: ['Unaudited apps post privately only — Kinsopa labels this before you publish.'],
+    },
+    supports: { editPublished: false, deletePublished: false },
+  },
+
+  x: {
+    key: 'x',
+    label: 'X',
+    shortLabel: 'X',
+    accountRequirement: 'An X account on a paid API tier.',
+    scopes: ['tweet.read', 'tweet.write', 'users.read', 'offline.access'],
+    permissions: ['Read your profile', 'Create posts on your behalf'],
+    approvalRequirement:
+      'X charges per post, and more when a post contains a link. Kinsopa keeps this off until metering and per-plan allowances are live.',
+    envKeys: ['X_CLIENT_ID', 'X_CLIENT_SECRET'],
+    text: {
+      maxChars: 280,
+      maxHashtags: 10,
+      supportsLinks: true,
+      linkNote: 'Posts containing links are billed at a higher rate by X.',
+    },
+    media: {
+      allowsTextOnly: true,
+      images: {
+        min: 1,
+        max: 4,
+        mimeTypes: ['image/jpeg', 'image/png', 'image/gif', 'image/webp'],
+        maxBytesPerFile: 5 * MB,
+      },
+      video: {
+        min: 1,
+        max: 1,
+        mimeTypes: ['video/mp4'],
+        maxBytesPerFile: 512 * MB,
+        durationSec: { min: 1, max: 140 },
+      },
+      notes: ['Up to 4 images, or one video — never both.'],
+    },
+    limits: {
+      postsPer24h: null,
+      notes: ['Every post is charged by X. Not available on any plan yet.'],
+    },
+    supports: { editPublished: false, deletePublished: false },
+  },
+
+  pinterest: {
+    key: 'pinterest',
+    label: 'Pinterest',
+    shortLabel: 'Pinterest',
+    accountRequirement: 'A Pinterest business account with at least one board.',
+    scopes: ['boards:read', 'pins:read', 'pins:write'],
+    permissions: ['Read your boards', 'Create Pins on your boards'],
+    approvalRequirement:
+      'Trial access Pins are visible only to their creator until Pinterest grants standard access.',
+    envKeys: ['PINTEREST_CLIENT_ID', 'PINTEREST_CLIENT_SECRET'],
+    text: {
+      maxChars: 500,
+      maxHashtags: 5,
+      supportsLinks: true,
+      linkNote: null,
+    },
+    media: {
+      allowsTextOnly: false,
+      images: {
+        min: 1,
+        max: 1,
+        mimeTypes: ['image/jpeg', 'image/png', 'image/webp'],
+        maxBytesPerFile: 20 * MB,
+        aspect: { min: 0.5, max: 1 },
+      },
+      video: {
+        min: 1,
+        max: 1,
+        mimeTypes: ['video/mp4', 'video/quicktime'],
+        maxBytesPerFile: 2 * GB,
+        durationSec: { min: 4, max: 900 },
+      },
+      notes: ['Every Pin needs an image or a video, and a board.'],
+    },
+    limits: {
+      postsPer24h: null,
+      notes: ['Trial access Pins are only visible to you.'],
+    },
+    supports: { editPublished: false, deletePublished: false },
+  },
+};
+
+/** A platform is usable only when every env key it needs is present. */
+export function isPlatformConfigured(
+  key: PlatformKey,
+  env: Record<string, string | undefined>,
+): boolean {
+  return PLATFORM_CAPABILITIES[key].envKeys.every((name) => {
+    const value = env[name];
+    return typeof value === 'string' && value.trim().length > 0;
+  });
+}
+
+export interface PlatformAvailability {
+  key: PlatformKey;
+  state: PlatformAvailabilityState;
+  /** Human reason shown when the platform is not available. */
+  reason: string | null;
+  missingEnvKeys: string[];
+}
+
+/**
+ * Public availability for one platform. Never returns secrets — only names of
+ * missing configuration and the approval text, both of which are safe to show.
+ */
+export function platformAvailability(
+  key: PlatformKey,
+  env: Record<string, string | undefined>,
+  options: { enabledByFlag?: boolean } = {},
+): PlatformAvailability {
+  const caps = PLATFORM_CAPABILITIES[key];
+  const missingEnvKeys = caps.envKeys.filter((name) => {
+    const value = env[name];
+    return !(typeof value === 'string' && value.trim().length > 0);
+  });
+
+  if (options.enabledByFlag === false) {
+    return {
+      key,
+      state: 'coming_soon',
+      reason: `${caps.label} publishing is not enabled yet.`,
+      missingEnvKeys,
+    };
+  }
+
+  if (missingEnvKeys.length > 0) {
+    return {
+      key,
+      state: 'not_configured',
+      reason: `${caps.label} credentials are not configured on this deployment.`,
+      missingEnvKeys,
+    };
+  }
+
+  return { key, state: 'available', reason: null, missingEnvKeys: [] };
+}
+
+export function platformLabel(key: PlatformKey): string {
+  return PLATFORM_CAPABILITIES[key].label;
+}
