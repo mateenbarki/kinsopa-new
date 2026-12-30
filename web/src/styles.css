@@ -105,32 +105,54 @@
   outline-offset: 2px;
 }
 
-/* The pink dot that travels from the writer, through Kinsopa, to each platform. */
-.flow-pulse {
-  opacity: 0;
-  animation: flow-pulse 4s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+/*
+ * One button behaviour for the whole product: lift and a soft shadow on hover,
+ * compress on press (fast in, springy out), and nothing at all while disabled.
+ * `btn-surface` adds the shadow only where the button has a visible surface.
+ */
+.btn {
+  touch-action: manipulation;
+  transition:
+    transform 220ms cubic-bezier(0.34, 1.56, 0.64, 1),
+    box-shadow 160ms ease-out,
+    background-color 160ms ease-out,
+    color 160ms ease-out,
+    border-color 160ms ease-out;
 }
 
-@keyframes flow-pulse {
-  0% { stroke-dashoffset: 100; opacity: 0; }
-  4% { opacity: 1; }
-  26% { stroke-dashoffset: 0; opacity: 1; }
-  32% { stroke-dashoffset: 0; opacity: 0; }
-  100% { stroke-dashoffset: 0; opacity: 0; }
+.btn:not(:disabled):not(:active):not([data-pressed='true']):hover {
+  transform: translateY(-1px);
 }
 
-/* The tick each platform shows once the post lands. */
-.flow-check {
-  opacity: 0;
-  transform-box: fill-box;
-  transform-origin: center;
-  animation: flow-check 4s ease-out infinite;
+.btn-surface:not(:disabled):not(:active):not([data-pressed='true']):hover {
+  box-shadow: 0 8px 18px -10px rgba(31, 36, 51, 0.5);
 }
 
-@keyframes flow-check {
-  0%, 46% { opacity: 0; transform: scale(0.6); }
-  56%, 92% { opacity: 1; transform: scale(1); }
-  100% { opacity: 0; transform: scale(1); }
+.btn:not(:disabled):active,
+.btn[data-pressed='true'] {
+  transform: translateY(0) scale(0.96);
+  box-shadow: none;
+  transition-duration: 70ms;
+}
+
+/* Arrows lean 3px forward with the button. */
+.btn-arrow {
+  transition: transform 200ms ease-out;
+}
+
+.btn:hover .btn-arrow {
+  transform: translateX(3px);
+}
+
+@layer base {
+  button {
+    touch-action: manipulation;
+  }
+
+  /* Controls outside the shared component still react the moment they're pressed. */
+  button:not(:disabled):not(.btn):active {
+    transform: scale(0.96);
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -139,17 +161,5 @@
   *::after {
     animation-duration: 0.01ms !important;
     transition-duration: 0.01ms !important;
-  }
-
-  /* Reduced motion rests on the finished state: every platform ticked. */
-  .flow-pulse {
-    animation: none;
-    opacity: 0;
-  }
-
-  .flow-check {
-    animation: none;
-    opacity: 1;
-    transform: none;
   }
 }

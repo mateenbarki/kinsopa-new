@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { Link, Navigate, useNavigate } from 'react-router-dom';
 import { SignIn } from '@clerk/react';
 import { AuthShell, NotAvailableCard } from './AuthShell';
+import { Button } from '../../components/ui/Button';
 import { useAuthState } from '../../lib/auth';
 import { useReturnPath } from '../../lib/returnPath';
 import { apiRequest } from '../../lib/api';
@@ -77,14 +78,15 @@ export function SignInPage() {
 
       {demoEnabled ? (
         <div className="mt-6 border-t border-[#E7E8EC] pt-6 text-center">
-          <button
-            type="button"
+          <Button
+            variant="secondary"
+            size="nav"
+            loading={starting}
             onClick={() => void startDemo()}
-            disabled={starting}
-            className="inline-flex h-11 items-center justify-center rounded-full border border-[#E7E8EC] bg-white px-6 text-[15px] font-bold text-[#1F2433] transition-colors hover:bg-[#F7F7F8] focus-visible:outline-2 focus-visible:outline-offset-2 disabled:cursor-not-allowed disabled:opacity-60"
+            className="font-bold"
           >
-            {starting ? 'Opening the demo…' : 'Demo sign in (dev only)'}
-          </button>
+            Demo sign in (dev only)
+          </Button>
           <p className="mt-2.5 text-[13px] leading-5 text-[#5B6170]">
             A test account with dummy data. No billing, no admin rights and nothing is published.
           </p>

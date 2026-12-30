@@ -13,6 +13,15 @@ export const PLATFORM_COLORS: Record<PlatformKey, string> = {
   pinterest: '#E60023',
 };
 
+/** Instagram's official gradient, shared by every place the mark is drawn. */
+export const INSTAGRAM_STOPS = [
+  { offset: '0', color: '#FEDA75' },
+  { offset: '0.25', color: '#FA7E1E' },
+  { offset: '0.5', color: '#D62976' },
+  { offset: '0.75', color: '#962FBF' },
+  { offset: '1', color: '#4F5BD5' },
+] as const;
+
 /** Marks with different ink coverage are scaled so none looks larger. */
 const OPTICAL_SCALE: Record<PlatformKey, number> = {
   x: 0.88,
@@ -48,11 +57,9 @@ export function PlatformIcon({
       {gradient ? (
         <defs>
           <linearGradient id={gradientId} x1="0" y1="1" x2="1" y2="0">
-            <stop offset="0" stopColor="#FEDA75" />
-            <stop offset="0.25" stopColor="#FA7E1E" />
-            <stop offset="0.5" stopColor="#D62976" />
-            <stop offset="0.75" stopColor="#962FBF" />
-            <stop offset="1" stopColor="#4F5BD5" />
+            {INSTAGRAM_STOPS.map((stop) => (
+              <stop key={stop.offset} offset={stop.offset} stopColor={stop.color} />
+            ))}
           </linearGradient>
         </defs>
       ) : null}
