@@ -1,0 +1,22 @@
+{
+  "name": "kinsopa",
+  "private": true,
+  "version": "0.1.0",
+  "packageManager": "pnpm@12.31.0",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "build": "pnpm --filter @kinsopa/shared build && pnpm --filter @kinsopa/api build && pnpm --filter @kinsopa/web build",
+    "dev": "pnpm --filter @kinsopa/shared build && pnpm --parallel --filter @kinsopa/api --filter @kinsopa/web dev",
+    "dev:api": "pnpm --filter @kinsopa/shared build && pnpm --filter @kinsopa/api dev",
+    "dev:web": "pnpm --filter @kinsopa/web dev",
+    "typecheck": "pnpm -r typecheck",
+    "test": "pnpm --filter @kinsopa/api test",
+    "lint": "pnpm -r lint",
+    "db:generate": "pnpm --filter @kinsopa/api db:generate",
+    "db:migrate": "pnpm --filter @kinsopa/api db:migrate",
+    "db:seed": "pnpm --filter @kinsopa/api db:seed",
+    "start:api": "pnpm --filter @kinsopa/api start"
+  }
+}
