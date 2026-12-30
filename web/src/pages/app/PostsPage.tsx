@@ -74,8 +74,8 @@ export function PostsPage() {
               type="button"
               aria-selected={activeTab === item.key}
               onClick={() => setTab(item.key)}
-              className={`rounded-[6px] px-3 py-1.5 text-[13px] font-medium ${
-                activeTab === item.key ? 'bg-ink text-white' : 'text-muted hover:text-ink'
+              className={`rounded-control px-3 py-1.5 text-[13px] font-medium transition-colors ${
+                activeTab === item.key ? 'bg-rose text-white' : 'text-muted hover:text-ink'
               }`}
             >
               {item.label}
@@ -97,7 +97,7 @@ export function PostsPage() {
             value={search}
             onChange={(event) => setSearch(event.target.value)}
             placeholder="Search post text"
-            className="w-full rounded-control border border-line bg-surface py-2 pl-9 pr-3 text-sm text-ink placeholder:text-muted/70 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ink"
+            className="w-full rounded-input border border-line bg-surface py-2 pl-9 pr-3 text-sm text-ink placeholder:text-muted/70 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-deep-pink"
           />
         </div>
 
@@ -109,7 +109,7 @@ export function PostsPage() {
             id="platform-filter"
             value={platform}
             onChange={(event) => setPlatform(event.target.value)}
-            className="w-full rounded-control border border-line bg-surface px-3 py-2 text-sm text-ink focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ink"
+            className="w-full rounded-input border border-line bg-surface px-3 py-2 text-sm text-ink focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-deep-pink"
           >
             <option value="">All platforms</option>
             {PLATFORM_KEYS.map((key) => (
@@ -253,7 +253,7 @@ function PostRow({
         )}
 
         {post.variants.some((variant) => variant.errorMessage) ? (
-          <p className="rounded-control border border-[#f0c9c7] bg-[#fdf4f3] px-3 py-2 text-[12px] text-[#a3231f]">
+          <p className="rounded-input border border-[#f0c9c7] bg-[#fdf4f3] px-3 py-2 text-[12px] text-[#a3231f]">
             {post.variants.find((variant) => variant.errorMessage)?.errorMessage}
           </p>
         ) : null}

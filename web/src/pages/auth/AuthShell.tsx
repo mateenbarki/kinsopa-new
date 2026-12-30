@@ -17,7 +17,7 @@ export function AuthShell({
     <div className="flex min-h-screen flex-col bg-canvas">
       <header className="mx-auto flex w-full max-w-6xl items-center justify-between px-5 py-4">
         <Logo to="/" />
-        <Link to="/pricing" className="text-[13px] text-muted hover:text-ink">
+        <Link to="/pricing" className="text-[13px] text-muted hover:text-deep-pink">
           Pricing
         </Link>
       </header>
@@ -40,7 +40,7 @@ export function NotAvailableCard() {
   return (
     <div className="rounded-card border border-line p-6 text-center text-sm text-muted">
       <p>Accounts open soon.</p>
-      <a href="mailto:hello@kinsopa.com" className="mt-4 inline-block font-semibold text-ink underline">
+      <a href="mailto:hello@kinsopa.com" className="mt-4 inline-block font-semibold text-deep-pink underline">
         Contact us
       </a>
     </div>

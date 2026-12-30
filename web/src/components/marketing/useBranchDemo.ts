@@ -1,12 +1,11 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 
 export type DemoStage = 'idle' | 'sending' | 'published';
 
-/** Plays once when the visual scrolls into view; `replay` runs it again. */
+/** Plays once when the visual scrolls into view, then rests on "Published". */
 export function useBranchDemo() {
   const ref = useRef<HTMLDivElement>(null);
   const [stage, setStage] = useState<DemoStage>('idle');
-  const [run, setRun] = useState(0);
 
   useEffect(() => {
     const element = ref.current;
@@ -27,12 +26,7 @@ export function useBranchDemo() {
       observer.disconnect();
       window.clearTimeout(timer);
     };
-  }, [run]);
-
-  const replay = useCallback(() => {
-    setStage('idle');
-    setRun((value) => value + 1);
   }, []);
 
-  return { ref, stage, run, replay };
+  return { ref, stage };
 }

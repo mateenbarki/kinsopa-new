@@ -28,17 +28,15 @@ const OPTICAL_SCALE: Record<PlatformKey, number> = {
 export function PlatformIcon({
   platform,
   size = 20,
-  muted = false,
   className = '',
 }: {
   platform: PlatformKey;
   /** Pixels; omit sizing by passing a class such as `size-6` with size 0. */
   size?: number;
-  muted?: boolean;
   className?: string;
 }) {
   const gradientId = useId();
-  const gradient = platform === 'instagram' && !muted;
+  const gradient = platform === 'instagram';
 
   return (
     <svg
@@ -58,10 +56,7 @@ export function PlatformIcon({
           </linearGradient>
         </defs>
       ) : null}
-      <path
-        d={PLATFORM_PATHS[platform]}
-        fill={muted ? '#A9AFAC' : gradient ? `url(#${gradientId})` : COLOURS[platform]}
-      />
+      <path d={PLATFORM_PATHS[platform]} fill={gradient ? `url(#${gradientId})` : COLOURS[platform]} />
     </svg>
   );
 }

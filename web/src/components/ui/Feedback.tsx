@@ -100,7 +100,7 @@ export function InfoNote({
     success: 'border-[#c4e6d6] bg-[#f1faf6] text-deep-green',
   } as const;
   return (
-    <div className={`rounded-control border px-3.5 py-2.5 text-[13px] ${tones[tone]}`}>{children}</div>
+    <div className={`rounded-input border px-3.5 py-2.5 text-[13px] ${tones[tone]}`}>{children}</div>
   );
 }
 

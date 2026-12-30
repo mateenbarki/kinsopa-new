@@ -94,9 +94,9 @@ export function OnboardingPage() {
               <span
                 className={`flex size-6 shrink-0 items-center justify-center rounded-full border text-[11px] font-semibold ${
                   index < step
-                    ? 'border-ink bg-ink text-white'
+                    ? 'border-transparent bg-rose text-white'
                     : index === step
-                      ? 'border-ink bg-surface text-ink'
+                      ? 'border-deep-pink bg-surface text-deep-pink'
                       : 'border-line bg-surface text-muted'
                 }`}
                 aria-current={index === step ? 'step' : undefined}

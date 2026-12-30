@@ -81,7 +81,7 @@ export function TermsPage() {
       <LegalSection title="Changes and contact">
         <p>
           We will post any material change to these terms on this page with a new date. Questions:{' '}
-          <a className="text-ink underline" href="mailto:hello@kinsopa.com">
+          <a className="text-deep-pink underline" href="mailto:hello@kinsopa.com">
             hello@kinsopa.com
           </a>
           .

@@ -6,21 +6,22 @@ type Variant = 'primary' | 'secondary' | 'ghost' | 'inverse' | 'danger';
 type Size = 'sm' | 'md' | 'lg';
 
 const BASE =
-  'inline-flex items-center justify-center gap-2 rounded-control font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-55 focus-visible:outline-2 focus-visible:outline-offset-2';
+  'inline-flex items-center justify-center gap-2 font-semibold transition-colors duration-200 disabled:cursor-not-allowed focus-visible:outline-2 focus-visible:outline-offset-2';
 
 const VARIANTS: Record<Variant, string> = {
-  // Black with white text is the primary action everywhere.
-  primary: 'bg-ink text-white hover:bg-[#2a302d]',
-  secondary: 'border border-line bg-surface text-ink hover:bg-soft',
-  ghost: 'text-ink hover:bg-soft',
-  inverse: 'bg-white text-ink hover:bg-soft focus-visible:outline-white',
-  danger: 'bg-[#a3231f] text-white hover:bg-[#8c1d1a]',
+  // The primary action is one solid rose, no gradient and no glow.
+  primary:
+    'rounded-[10px] bg-rose text-white hover:bg-rose-hover disabled:bg-[#e3e5e1] disabled:text-[#7c837f]',
+  secondary: 'rounded-control border border-line bg-white text-ink hover:bg-soft disabled:opacity-55',
+  ghost: 'rounded-control text-ink hover:bg-soft disabled:opacity-55',
+  inverse: 'rounded-control bg-white text-ink hover:bg-soft focus-visible:outline-white disabled:opacity-55',
+  danger: 'rounded-[10px] bg-[#a3231f] text-white hover:bg-[#8c1d1a] disabled:opacity-55',
 };
 
 const SIZES: Record<Size, string> = {
-  sm: 'h-8 px-3 text-[13px]',
-  md: 'h-10 px-4 text-sm',
-  lg: 'h-12 px-7 text-base',
+  sm: 'h-8 px-3.5 text-[13px]',
+  md: 'h-10 px-5 text-sm',
+  lg: 'h-14 px-10 text-base',
 };
 
 interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {

@@ -24,25 +24,29 @@ export function PlatformExplorer() {
   return (
     <div>
       <div role="tablist" aria-label="Platforms" className="flex flex-wrap justify-center gap-2">
-        {PLATFORM_DISPLAY_ORDER.map((key) => (
-          <button
-            key={key}
-            type="button"
-            role="tab"
-            aria-selected={key === active}
-            onClick={() => setActive(key)}
-            className={`flex items-center gap-2 rounded-full border px-3.5 py-2 text-[13px] font-semibold ${
-              key === active ? 'border-ink bg-surface text-ink' : 'border-line text-muted hover:text-ink'
-            }`}
-          >
-            <PlatformIcon platform={key} size={16} muted={!PLATFORM_CAPABILITIES[key].live} />
-            {PLATFORM_CAPABILITIES[key].label}
-            {PLATFORM_CAPABILITIES[key].live ? null : <span className="text-[10px] uppercase tracking-wide text-muted">Soon</span>}
-          </button>
-        ))}
+        {PLATFORM_DISPLAY_ORDER.map((key) => {
+          const selected = key === active;
+          return (
+            <button
+              key={key}
+              type="button"
+              role="tab"
+              aria-selected={selected}
+              onClick={() => setActive(key)}
+              className={`flex items-center gap-2 rounded-control border px-3.5 py-2 text-[13px] font-semibold transition-colors ${
+                selected
+                  ? 'border-transparent bg-rose text-white'
+                  : 'border-line bg-surface text-muted hover:bg-soft hover:text-ink'
+              }`}
+            >
+              <PlatformIcon platform={key} size={16} />
+              {PLATFORM_CAPABILITIES[key].label}
+            </button>
+          );
+        })}
       </div>
 
-      <div role="tabpanel" className="mt-8 grid items-start gap-8 rounded-3xl bg-soft p-5 sm:p-10 md:grid-cols-[1fr_minmax(0,380px)]">
+      <div role="tabpanel" className="mt-8 grid items-start gap-8 rounded-card bg-soft p-5 sm:p-10 md:grid-cols-[1fr_minmax(0,380px)]">
         <div className="md:pt-6">
           <ExampleTag />
           <h3 className="mt-4 text-2xl text-ink">{capability.label}</h3>
