@@ -81,10 +81,6 @@ export function PricingCards({
           </article>
         ))}
       </div>
-
-      <p className="mt-5 text-center text-xs text-muted">
-        X posting, when enabled, has a monthly allowance because X charges per post.
-      </p>
     </div>
   );
 }

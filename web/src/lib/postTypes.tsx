@@ -16,7 +16,6 @@ export interface PostTypeDefinition {
 }
 
 const IMAGE_PLATFORMS: readonly PlatformKey[] = [
-  'x',
   'instagram',
   'linkedin',
   'facebook',
@@ -32,7 +31,7 @@ export const POST_TYPES: readonly PostTypeDefinition[] = [
     label: 'Text Post',
     description: 'Words only. The fastest way to show up everywhere.',
     icon: AlignLeft,
-    platforms: ['x', 'linkedin', 'facebook', 'threads'],
+    platforms: ['linkedin', 'facebook', 'threads'],
   },
   {
     key: 'image',

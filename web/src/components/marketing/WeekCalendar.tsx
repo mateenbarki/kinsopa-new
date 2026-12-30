@@ -16,7 +16,7 @@ interface Entry {
 const WEEK: Entry[] = [
   { day: 0, slot: 0, platform: 'instagram', time: '9am' },
   { day: 1, slot: 1, platform: 'linkedin', time: '1pm' },
-  { day: 2, slot: 0, platform: 'x', time: '8am' },
+  { day: 2, slot: 0, platform: 'youtube', time: '8am' },
   { day: 3, slot: 2, platform: 'facebook', time: '5pm' },
   { day: 4, slot: 1, platform: 'tiktok', time: '12pm' },
   { day: 5, slot: 0, platform: 'threads', time: '10am' },

@@ -1,6 +1,7 @@
 import { Link, Navigate } from 'react-router-dom';
 import { SignUp } from '@clerk/react';
 import { AuthShell, NotAvailableCard } from './AuthShell';
+import { DemoSignIn } from './DemoSignIn';
 import { useAuthState } from '../../lib/auth';
 import { useReturnPath } from '../../lib/returnPath';
 
@@ -25,6 +26,8 @@ export function SignUpPage() {
         </>
       }
     >
+      <DemoSignIn returnPath={returnPath} />
+
       {configured ? (
         <div className="flex justify-center">
           <SignUp

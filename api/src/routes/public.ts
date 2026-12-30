@@ -1,7 +1,7 @@
 import type { FastifyPluginAsync } from 'fastify';
 import {
   PLATFORM_CAPABILITIES,
-  PLATFORM_KEYS,
+  VISIBLE_PLATFORM_KEYS,
   platformAvailability,
   yearlyPriceCents,
   type PlanDTO,
@@ -16,7 +16,7 @@ import { listPlans } from '../services/limits.js';
  */
 export const publicRoutes: FastifyPluginAsync = async (app) => {
   app.get('/v1/platforms', async (): Promise<{ platforms: PlatformStatusDTO[] }> => {
-    const platforms = PLATFORM_KEYS.map((key) => {
+    const platforms = VISIBLE_PLATFORM_KEYS.map((key) => {
       const availability = platformAvailability(key, process.env, {
         enabledByFlag: PLATFORM_CAPABILITIES[key].live,
       });
