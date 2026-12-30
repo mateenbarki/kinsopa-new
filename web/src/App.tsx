@@ -1,0 +1,74 @@
+import { useEffect } from 'react';
+import { Navigate, Route, Routes, useLocation } from 'react-router-dom';
+import { MarketingLayout } from './components/layout/MarketingLayout';
+import { AppShell } from './components/layout/AppShell';
+import { RequireAuth } from './components/RequireAuth';
+import { LandingPage } from './pages/marketing/LandingPage';
+import { PricingPage } from './pages/marketing/PricingPage';
+import { PrivacyPage } from './pages/legal/PrivacyPage';
+import { TermsPage } from './pages/legal/TermsPage';
+import { DataDeletionPage } from './pages/legal/DataDeletionPage';
+import { SignInPage } from './pages/auth/SignInPage';
+import { SignUpPage } from './pages/auth/SignUpPage';
+import { OnboardingPage } from './pages/OnboardingPage';
+import { InvitePage } from './pages/InvitePage';
+import { NotFoundPage } from './pages/NotFoundPage';
+import { HomePage } from './pages/app/HomePage';
+import { PostsPage } from './pages/app/PostsPage';
+import { ConnectionsPage } from './pages/app/ConnectionsPage';
+import { ComingSoonPage } from './pages/app/ComingSoonPage';
+import { SettingsLayout } from './pages/app/settings/SettingsLayout';
+import { ProfileSettings } from './pages/app/settings/ProfileSettings';
+import { WorkspaceSettings } from './pages/app/settings/WorkspaceSettings';
+import { MembersSettings } from './pages/app/settings/MembersSettings';
+import { BillingSettings } from './pages/app/settings/BillingSettings';
+import { UsageSettings } from './pages/app/settings/UsageSettings';
+import { DangerSettings } from './pages/app/settings/DangerSettings';
+
+export function App() {
+  const { pathname } = useLocation();
+
+  useEffect(() => {
+    window.scrollTo(0, 0);
+  }, [pathname]);
+
+  return (
+    <Routes>
+      <Route element={<MarketingLayout />}>
+        <Route index element={<LandingPage />} />
+        <Route path="pricing" element={<PricingPage />} />
+        <Route path="privacy" element={<PrivacyPage />} />
+        <Route path="terms" element={<TermsPage />} />
+        <Route path="data-deletion" element={<DataDeletionPage />} />
+      </Route>
+
+      {/* Clerk's components use sub-paths for their own steps. */}
+      <Route path="sign-in/*" element={<SignInPage />} />
+      <Route path="sign-up/*" element={<SignUpPage />} />
+
+      <Route element={<RequireAuth />}>
+        <Route path="onboarding" element={<OnboardingPage />} />
+        <Route path="invite/:token" element={<InvitePage />} />
+        <Route path="app" element={<AppShell />}>
+          <Route index element={<Navigate to="home" replace />} />
+          <Route path="home" element={<HomePage />} />
+          <Route path="posts" element={<PostsPage />} />
+          <Route path="connections" element={<ConnectionsPage />} />
+          <Route path="calendar" element={<ComingSoonPage page="calendar" />} />
+          <Route path="analytics" element={<ComingSoonPage page="analytics" />} />
+          <Route path="settings" element={<SettingsLayout />}>
+            <Route index element={<Navigate to="profile" replace />} />
+            <Route path="profile" element={<ProfileSettings />} />
+            <Route path="workspace" element={<WorkspaceSettings />} />
+            <Route path="members" element={<MembersSettings />} />
+            <Route path="billing" element={<BillingSettings />} />
+            <Route path="usage" element={<UsageSettings />} />
+            <Route path="danger" element={<DangerSettings />} />
+          </Route>
+        </Route>
+      </Route>
+
+      <Route path="*" element={<NotFoundPage />} />
+    </Routes>
+  );
+}

@@ -1,13 +1,15 @@
 import { Link, Navigate } from 'react-router-dom';
-import { SignIn } from '@clerk/clerk-react';
+import { SignIn } from '@clerk/react';
 import { AuthShell, NotAvailableCard } from './AuthShell';
 import { useAuthState } from '../../lib/auth';
+import { useReturnPath } from '../../lib/returnPath';
 
 export function SignInPage() {
   const { configured, isSignedIn, isLoaded } = useAuthState();
+  const returnPath = useReturnPath('/app/home');
 
   if (configured && isLoaded && isSignedIn) {
-    return <Navigate to="/app/home" replace />;
+    return <Navigate to={returnPath} replace />;
   }
 
   return (

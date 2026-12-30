@@ -1,13 +1,15 @@
 import { Link, Navigate } from 'react-router-dom';
-import { SignUp } from '@clerk/clerk-react';
+import { SignUp } from '@clerk/react';
 import { AuthShell, NotAvailableCard } from './AuthShell';
 import { useAuthState } from '../../lib/auth';
+import { useReturnPath } from '../../lib/returnPath';
 
 export function SignUpPage() {
   const { configured, isSignedIn, isLoaded } = useAuthState();
+  const returnPath = useReturnPath('/onboarding');
 
   if (configured && isLoaded && isSignedIn) {
-    return <Navigate to="/onboarding" replace />;
+    return <Navigate to={returnPath} replace />;
   }
 
   return (

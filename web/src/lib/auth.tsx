@@ -5,7 +5,7 @@ import {
   useMemo,
   type ReactNode,
 } from 'react';
-import { ClerkProvider, useAuth, useUser } from '@clerk/clerk-react';
+import { ClerkProvider, useAuth, useUser } from '@clerk/react';
 
 export interface AuthUser {
   name: string | null;

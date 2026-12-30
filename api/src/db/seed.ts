@@ -37,7 +37,7 @@ export async function seedPlans(): Promise<void> {
   }
 }
 
-const isDirectRun = process.argv[1] && process.argv[1].endsWith('seed.ts');
+const isDirectRun = process.argv[1] && /seed\.(ts|js)$/.test(process.argv[1]);
 
 if (isDirectRun) {
   try {

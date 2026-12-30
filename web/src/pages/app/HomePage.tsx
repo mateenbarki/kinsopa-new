@@ -1,4 +1,4 @@
-import { Link, useOutletContext } from 'react-router-dom';
+import { Link } from 'react-router-dom';
 import {
   AlertTriangle,
   ArrowRight,
@@ -19,16 +19,13 @@ import {
   StatusPill,
 } from '../../components/ui/Feedback';
 import { PlatformMark } from '../../components/PlatformMark';
+import { useShell } from '../../lib/shell';
 import { useWorkspaceState } from '../../lib/workspace';
 import { useConnections, usePlatforms, usePosts, useWorkspace } from '../../lib/queries';
 import { ApiClientError } from '../../lib/api';
 
-interface ShellContext {
-  openCompose: () => void;
-}
-
 export function HomePage() {
-  const { openCompose } = useOutletContext<ShellContext>();
+  const { openCompose } = useShell();
   const { workspaceId, workspace } = useWorkspaceState();
   const workspaceQuery = useWorkspace(workspaceId);
   const connections = useConnections(workspaceId);

@@ -1,3 +1,4 @@
+import { useId } from 'react';
 import { Link } from 'react-router-dom';
 
 interface LogoProps {
@@ -13,6 +14,8 @@ interface LogoProps {
  * the marketing hero. Green sits at the bottom, pink at the top.
  */
 export function Logo({ withWordmark = true, size = 28, className = '', to }: LogoProps) {
+  // Unique per instance: a gradient defined inside a hidden copy would not paint.
+  const gradientId = useId();
   const mark = (
     <span className="inline-flex items-center gap-2.5">
       <svg
@@ -24,13 +27,13 @@ export function Logo({ withWordmark = true, size = 28, className = '', to }: Log
         className="shrink-0"
       >
         <defs>
-          <linearGradient id="kinsopa-mark" x1="0" y1="1" x2="0" y2="0">
+          <linearGradient id={gradientId} x1="0" y1="1" x2="0" y2="0">
             <stop offset="0%" stopColor="#2EBD7A" />
             <stop offset="55%" stopColor="#F5C3A8" />
             <stop offset="100%" stopColor="#F25C9A" />
           </linearGradient>
         </defs>
-        <rect width="32" height="32" rx="9" fill="url(#kinsopa-mark)" />
+        <rect width="32" height="32" rx="9" fill={`url(#${gradientId})`} />
         <path
           d="M11 9v14M11 16.4l6.4-7.4M11 16.4 18.2 23"
           stroke="#17211D"

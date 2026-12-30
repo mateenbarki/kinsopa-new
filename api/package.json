@@ -24,6 +24,7 @@
     "@kinsopa/shared": "workspace:*",
     "drizzle-orm": "^0.45.4",
     "fastify": "^5.12.10",
+    "fastify-plugin": "^6.0.1",
     "pg": "^8.23.1",
     "pg-boss": "^12.43.0",
     "svix": "^2.12.0",

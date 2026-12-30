@@ -18,10 +18,5 @@
     "db:migrate": "pnpm --filter @kinsopa/api db:migrate",
     "db:seed": "pnpm --filter @kinsopa/api db:seed",
     "start:api": "pnpm --filter @kinsopa/api start"
-  },
-  "pnpm": {
-    "onlyBuiltDependencies": [
-      "esbuild"
-    ]
   }
 }

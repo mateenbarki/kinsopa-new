@@ -15,7 +15,7 @@ let boss: PgBoss | null = null;
 export async function startQueue(log: FastifyBaseLogger): Promise<PgBoss | null> {
   if (boss) return boss;
 
-  const { default: PgBossClient } = await import('pg-boss');
+  const { PgBoss: PgBossClient } = await import('pg-boss');
   boss = new PgBossClient({
     connectionString: env.DATABASE_URL,
     schema: 'pgboss',

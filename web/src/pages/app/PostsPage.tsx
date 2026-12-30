@@ -14,6 +14,7 @@ import {
 import { PlatformMark } from '../../components/PlatformMark';
 import { Select } from '../../components/ui/Field';
 import { useToast } from '../../components/ui/Toast';
+import { useShell } from '../../lib/shell';
 import { useWorkspaceState } from '../../lib/workspace';
 import { useDeletePost, useDuplicatePost, usePosts, type PostsFilters } from '../../lib/queries';
 import { ApiClientError } from '../../lib/api';
@@ -27,6 +28,7 @@ const TABS: { key: PostsFilters['status']; label: string }[] = [
 
 export function PostsPage() {
   const { workspaceId } = useWorkspaceState();
+  const { openCompose } = useShell();
   const [params, setParams] = useSearchParams();
   const tab = (params.get('tab') ?? 'all') as PostsFilters['status'];
   const [search, setSearch] = useState('');
@@ -150,16 +152,7 @@ export function PostsPage() {
           }
           action={
             activeTab === 'draft' || activeTab === 'all' ? (
-              <Button
-                onClick={() => {
-                  setSearch('');
-                  document
-                    .querySelector<HTMLButtonElement>('[data-create-trigger]')
-                    ?.click();
-                }}
-                icon={<Plus className="size-4" aria-hidden="true" />}
-                data-create-trigger
-              >
+              <Button onClick={openCompose} icon={<Plus className="size-4" aria-hidden="true" />}>
                 Write a draft
               </Button>
             ) : (
@@ -238,9 +231,10 @@ function PostRow({
             {accountVariants.map((variant) => (
               <li key={variant.id} className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex min-w-0 items-center gap-2">
-                  <PlatformMark platform="facebook" size={22} className="opacity-0" />
+                  <PlatformMark platform={variant.platform ?? 'Account'} size={22} />
                   <span className="truncate text-[12.5px] text-muted">
-                    Account version {variant.customized ? '· Customised' : '· Follows original'}
+                    {variant.accountName ?? 'Account version'} ·{' '}
+                    {variant.customized ? 'Customised' : 'Follows original'}
                   </span>
                 </div>
                 <div className="flex items-center gap-2">

@@ -11,7 +11,7 @@ per platform, and publishes to all of them at once.
 
 | Phase | Scope | Status |
 | --- | --- | --- |
-| 1 | Monorepo, design system, app shell, Clerk, database, workspaces, roles, legal pages, Coming soon pages, deployment to Cloudflare and Northflank | **Built** |
+| 1 | Monorepo, design system, app shell, Clerk, database, workspaces, roles, legal pages, Coming soon pages, deployment to Cloudflare and Northflank | **Built** (not deployed; sign-in not yet tested with real Clerk keys) |
 | 2 | Composer, media relay, validation, previews, text drafts | Not started |
 | 3 | OAuth and publishing for Facebook Pages and Instagram, progress, history, retry | Not started |
 | 4 | Threads and LinkedIn profiles | Not started |

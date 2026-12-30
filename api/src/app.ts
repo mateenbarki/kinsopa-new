@@ -1,8 +1,8 @@
-import Fastify, { type FastifyInstance } from 'fastify';
+import Fastify, { type FastifyError, type FastifyInstance } from 'fastify';
 import cors from '@fastify/cors';
 import helmet from '@fastify/helmet';
 import rateLimit from '@fastify/rate-limit';
-import { ZodError } from 'zod';
+import { ZodError, z } from 'zod';
 import { allowedOrigins, env } from './env.js';
 import { ApiError, notFound, sendError } from './lib/errors.js';
 import { authPlugin, defaultUserIdResolver, type UserIdResolver } from './plugins/auth.js';
@@ -81,6 +81,16 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
     resolveUserId: options.resolveUserId ?? defaultUserIdResolver,
   });
 
+  // Ids are uuid columns: anything else cannot exist, and must not reach the database.
+  app.addHook('preValidation', async (request) => {
+    const params = (request.params ?? {}) as Record<string, string>;
+    for (const [name, value] of Object.entries(params)) {
+      if (name.endsWith('Id') && !z.uuid().safeParse(value).success) {
+        throw notFound('Not found.');
+      }
+    }
+  });
+
   await app.register(healthRoutes);
   await app.register(publicRoutes);
   await app.register(webhookRoutes);
@@ -94,7 +104,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
     sendError(reply, notFound('That endpoint does not exist.'));
   });
 
-  app.setErrorHandler((error, request, reply) => {
+  app.setErrorHandler((error: FastifyError, request, reply) => {
     if (error instanceof ApiError) {
       return sendError(reply, error);
     }

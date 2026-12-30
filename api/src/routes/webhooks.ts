@@ -66,11 +66,13 @@ export const webhookRoutes: FastifyPluginAsync = async (app) => {
 
       try {
         const verifier = new Webhook(env.CLERK_WEBHOOK_SECRET as string);
-        payload = verifier.verify(rawBody.toString('utf8'), {
+        // Throws on a bad signature; it does not return the payload.
+        verifier.verify(rawBody, {
           'svix-id': svixId,
           'svix-timestamp': svixTimestamp,
           'svix-signature': svixSignature,
-        }) as ClerkWebhookPayload;
+        });
+        payload = JSON.parse(rawBody.toString('utf8')) as ClerkWebhookPayload;
       } catch {
         request.log.warn('rejected Clerk webhook with an invalid signature');
         return reply.code(400).send({
@@ -78,14 +80,15 @@ export const webhookRoutes: FastifyPluginAsync = async (app) => {
         });
       }
 
-      // Idempotency: the provider's event id is unique, so a retry is a no-op.
-      const recorded = await db
-        .insert(webhookEvents)
-        .values({ provider: 'clerk', eventId: svixId })
-        .onConflictDoNothing()
-        .returning({ id: webhookEvents.id });
+      // Idempotency: an event is recorded only after it was applied, so a failed
+      // delivery is retried; the writes below are safe to repeat.
+      const seen = await db
+        .select({ id: webhookEvents.id })
+        .from(webhookEvents)
+        .where(eq(webhookEvents.eventId, svixId))
+        .limit(1);
 
-      if (recorded.length === 0) {
+      if (seen.length > 0) {
         return reply.code(200).send({ received: true, duplicate: true });
       }
 
@@ -104,9 +107,9 @@ export const webhookRoutes: FastifyPluginAsync = async (app) => {
       }
 
       await db
-        .update(webhookEvents)
-        .set({ processedAt: new Date() })
-        .where(eq(webhookEvents.eventId, svixId));
+        .insert(webhookEvents)
+        .values({ provider: 'clerk', eventId: svixId, processedAt: new Date() })
+        .onConflictDoNothing();
 
       return reply.code(200).send({ received: true });
     });

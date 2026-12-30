@@ -321,3 +321,30 @@ export function useInvitationPreview(token: string | undefined) {
     retry: false,
   });
 }
+
+export function useCreateAccountGroup(workspaceId: string) {
+  const api = useApi();
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (input: { name: string; accountIds: string[] }) =>
+      api<{ group: { id: string } }>(`/v1/workspaces/${workspaceId}/account-groups`, {
+        method: 'POST',
+        body: input,
+      }),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ['connections', workspaceId] });
+    },
+  });
+}
+
+export function useDeleteAccountGroup(workspaceId: string) {
+  const api = useApi();
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (groupId: string) =>
+      api<void>(`/v1/workspaces/${workspaceId}/account-groups/${groupId}`, { method: 'DELETE' }),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ['connections', workspaceId] });
+    },
+  });
+}

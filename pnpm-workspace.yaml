@@ -2,3 +2,10 @@ packages:
   - shared
   - api
   - web
+minimumReleaseAgeExclude:
+  - lucide-react@1.97.0
+  - tsx@4.23.18
+allowBuilds:
+  esbuild: true
+  workerd: true
+  '@clerk/shared': false
