@@ -99,6 +99,31 @@ export function usePosts(workspaceId: string | null, filters: PostsFilters) {
   });
 }
 
+export function usePost(workspaceId: string | null, postId: string | null) {
+  const api = useApi();
+  return useQuery({
+    queryKey: ['post', workspaceId, postId],
+    queryFn: () => api<{ post: PostDTO }>(`/v1/workspaces/${workspaceId}/posts/${postId}`),
+    enabled: Boolean(workspaceId && postId),
+  });
+}
+
+export function useUpdatePost(workspaceId: string | null, postId: string | null) {
+  const api = useApi();
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (input: { body?: string; socialAccountIds?: string[]; postType?: string }) =>
+      api<{ post: PostDTO }>(`/v1/workspaces/${workspaceId}/posts/${postId}`, {
+        method: 'PATCH',
+        body: input,
+      }),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ['posts', workspaceId] });
+      void queryClient.invalidateQueries({ queryKey: ['post', workspaceId, postId] });
+    },
+  });
+}
+
 export function useConnections(workspaceId: string | null) {
   const api = useApi();
   return useQuery({
@@ -148,10 +173,14 @@ export function useCreatePost(workspaceId: string | null) {
   const api = useApi();
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: (input: { body: string; socialAccountIds?: string[] }) =>
+    mutationFn: (input: { body: string; socialAccountIds?: string[]; postType?: string }) =>
       api<{ post: PostDTO }>(`/v1/workspaces/${workspaceId}/posts`, {
         method: 'POST',
-        body: { body: input.body, socialAccountIds: input.socialAccountIds ?? [] },
+        body: {
+          body: input.body,
+          socialAccountIds: input.socialAccountIds ?? [],
+          ...(input.postType ? { postType: input.postType } : {}),
+        },
       }),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ['posts', workspaceId] });

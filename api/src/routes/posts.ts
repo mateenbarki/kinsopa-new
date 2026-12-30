@@ -28,6 +28,7 @@ export const postRoutes: FastifyPluginAsync = async (app) => {
       body: body.body,
       hashtags: body.hashtags,
       socialAccountIds: body.socialAccountIds,
+      postType: body.postType,
     });
 
     await recordAudit({
@@ -58,6 +59,8 @@ export const postRoutes: FastifyPluginAsync = async (app) => {
         postId,
         ...(body.body !== undefined ? { body: body.body } : {}),
         ...(body.hashtags !== undefined ? { hashtags: body.hashtags } : {}),
+        ...(body.socialAccountIds !== undefined ? { socialAccountIds: body.socialAccountIds } : {}),
+        ...(body.postType !== undefined ? { postType: body.postType } : {}),
       }),
     };
   });

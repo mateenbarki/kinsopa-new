@@ -9,13 +9,13 @@ const BASE =
   'inline-flex items-center justify-center gap-2 font-semibold transition-colors duration-200 disabled:cursor-not-allowed focus-visible:outline-2 focus-visible:outline-offset-2';
 
 const VARIANTS: Record<Variant, string> = {
-  // The primary action is one solid rose, no gradient and no glow.
+  // The primary action is one solid rose pill, no gradient and no glow.
   primary:
-    'rounded-[10px] bg-rose text-white hover:bg-rose-hover disabled:bg-[#e3e5e1] disabled:text-[#7c837f]',
+    'rounded-control bg-rose text-white hover:bg-rose-hover disabled:bg-[#e7e8ec] disabled:text-muted',
   secondary: 'rounded-control border border-line bg-white text-ink hover:bg-soft disabled:opacity-55',
   ghost: 'rounded-control text-ink hover:bg-soft disabled:opacity-55',
   inverse: 'rounded-control bg-white text-ink hover:bg-soft focus-visible:outline-white disabled:opacity-55',
-  danger: 'rounded-[10px] bg-[#a3231f] text-white hover:bg-[#8c1d1a] disabled:opacity-55',
+  danger: 'rounded-control bg-[#a3231f] text-white hover:bg-[#8c1d1a] disabled:opacity-55',
 };
 
 const SIZES: Record<Size, string> = {

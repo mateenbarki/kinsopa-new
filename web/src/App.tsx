@@ -13,13 +13,13 @@ import { SignUpPage } from './pages/auth/SignUpPage';
 import { ChoosePlanPage } from './pages/ChoosePlanPage';
 import { BillingReturnPage } from './pages/BillingReturnPage';
 import { ComposePage } from './pages/app/ComposePage';
+import { CreatePostPage } from './pages/app/CreatePostPage';
 import { OnboardingPage } from './pages/OnboardingPage';
 import { InvitePage } from './pages/InvitePage';
 import { NotFoundPage } from './pages/NotFoundPage';
 import { HomePage } from './pages/app/HomePage';
 import { PostsPage } from './pages/app/PostsPage';
 import { ConnectionsPage } from './pages/app/ConnectionsPage';
-import { ComingSoonPage } from './pages/app/ComingSoonPage';
 import { SettingsLayout } from './pages/app/settings/SettingsLayout';
 import { ProfileSettings } from './pages/app/settings/ProfileSettings';
 import { WorkspaceSettings } from './pages/app/settings/WorkspaceSettings';
@@ -59,11 +59,10 @@ export function App() {
         <Route path="app" element={<AppShell />}>
           <Route index element={<Navigate to="home" replace />} />
           <Route path="home" element={<HomePage />} />
+          <Route path="create" element={<CreatePostPage />} />
           <Route path="compose" element={<ComposePage />} />
           <Route path="posts" element={<PostsPage />} />
           <Route path="connections" element={<ConnectionsPage />} />
-          <Route path="calendar" element={<ComingSoonPage page="calendar" />} />
-          <Route path="analytics" element={<ComingSoonPage page="analytics" />} />
           <Route path="settings" element={<SettingsLayout />}>
             <Route index element={<Navigate to="profile" replace />} />
             <Route path="profile" element={<ProfileSettings />} />

@@ -1,5 +1,5 @@
 import { and, desc, eq, ilike, inArray, isNull, lt, or, sql, type SQL } from 'drizzle-orm';
-import type { MediaItem, PostDTO, PostVariantDTO } from '@kinsopa/shared';
+import type { MediaItem, PostDTO, PostType, PostVariantDTO } from '@kinsopa/shared';
 import { db } from '../db/client.js';
 import { postVariants, posts, socialAccounts } from '../db/schema.js';
 import { badRequest, notFound } from '../lib/errors.js';
@@ -191,8 +191,10 @@ export async function createPost(input: {
   body: string;
   hashtags: string[];
   socialAccountIds: string[];
+  postType?: PostType;
 }): Promise<PostDTO> {
   await assertAccountsBelongToWorkspace(input.workspaceId, input.socialAccountIds);
+  const options = { postType: input.postType ?? 'text' };
 
   const post = await db.transaction(async (tx) => {
     const inserted = await tx
@@ -215,7 +217,7 @@ export async function createPost(input: {
       body: input.body,
       hashtags: input.hashtags,
       media: [],
-      options: {},
+      options,
     });
 
     if (input.socialAccountIds.length > 0) {
@@ -227,7 +229,7 @@ export async function createPost(input: {
           body: input.body,
           hashtags: input.hashtags,
           media: [],
-          options: {},
+          options,
         })),
       );
     }
@@ -243,11 +245,26 @@ export async function updatePost(input: {
   postId: string;
   body?: string;
   hashtags?: string[];
+  socialAccountIds?: string[];
+  postType?: PostType;
 }): Promise<PostDTO> {
   const existing = await getPost(input.workspaceId, input.postId);
   if (existing.status !== 'draft') {
     throw badRequest('Only drafts can be edited.');
   }
+  if (input.socialAccountIds) {
+    await assertAccountsBelongToWorkspace(input.workspaceId, input.socialAccountIds);
+  }
+
+  // Account versions are reconciled against the chosen accounts; the Original stays.
+  const currentAccountIds = existing.variants
+    .filter((variant) => !variant.isOriginal && variant.socialAccountId)
+    .map((variant) => variant.socialAccountId as string);
+  const wanted = input.socialAccountIds ? new Set(input.socialAccountIds) : null;
+  const removed = wanted ? currentAccountIds.filter((id) => !wanted.has(id)) : [];
+  const added = wanted ? [...wanted].filter((id) => !currentAccountIds.includes(id)) : [];
+  const body = input.body ?? existing.body;
+  const hashtags = input.hashtags ?? existing.hashtags;
 
   await db.transaction(async (tx) => {
     await tx
@@ -265,6 +282,11 @@ export async function updatePost(input: {
       .set({
         ...(input.body !== undefined ? { body: input.body } : {}),
         ...(input.hashtags !== undefined ? { hashtags: input.hashtags } : {}),
+        ...(input.postType !== undefined
+          ? {
+              options: sql`coalesce(${postVariants.options}, '{}'::jsonb) || ${JSON.stringify({ postType: input.postType })}::jsonb`,
+            }
+          : {}),
         updatedAt: new Date(),
       })
       .where(
@@ -273,9 +295,41 @@ export async function updatePost(input: {
           or(eq(postVariants.isOriginal, true), eq(postVariants.customized, false))!,
         ),
       );
+
+    if (removed.length > 0) {
+      await tx
+        .delete(postVariants)
+        .where(
+          and(
+            eq(postVariants.postId, input.postId),
+            inArray(postVariants.socialAccountId, removed),
+          ),
+        );
+    }
+
+    if (added.length > 0) {
+      await tx.insert(postVariants).values(
+        added.map((accountId) => ({
+          postId: input.postId,
+          socialAccountId: accountId,
+          isOriginal: false,
+          body,
+          hashtags,
+          media: [],
+          options: { postType: input.postType ?? postTypeOf(existing) },
+        })),
+      );
+    }
   });
 
   return getPost(input.workspaceId, input.postId);
+}
+
+/** The type lives on the original variant's options; posts from before it are text. */
+function postTypeOf(post: PostDTO): PostType {
+  const original = post.variants.find((variant) => variant.isOriginal);
+  const value = original?.options?.postType;
+  return value === 'image' || value === 'video' || value === 'story' ? value : 'text';
 }
 
 export async function deletePost(workspaceId: string, postId: string): Promise<void> {
@@ -301,6 +355,7 @@ export async function duplicatePost(input: {
     socialAccountIds: source.variants
       .filter((variant) => !variant.isOriginal && variant.socialAccountId)
       .map((variant) => variant.socialAccountId as string),
+    postType: postTypeOf(source),
   });
 }
 

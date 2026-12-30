@@ -96,16 +96,24 @@ export const variantInputSchema = z.object({
 
 export type VariantInput = z.infer<typeof variantInputSchema>;
 
+/** What the user picked on the create page; it decides which platforms apply. */
+export const postTypeSchema = z.enum(['text', 'image', 'video', 'story']);
+
+export type PostType = z.infer<typeof postTypeSchema>;
+
 export const createPostSchema = z.object({
   body: z.string().max(63206).default(''),
   hashtags: z.array(z.string().max(120)).max(30).default([]),
   /** Accounts the post is prepared for. Empty is allowed for a plain draft. */
   socialAccountIds: z.array(uuidSchema).max(75).default([]),
+  postType: postTypeSchema.default('text'),
 });
 
 export const updatePostSchema = z.object({
   body: z.string().max(63206).optional(),
   hashtags: z.array(z.string().max(120)).max(30).optional(),
+  socialAccountIds: z.array(uuidSchema).max(75).optional(),
+  postType: postTypeSchema.optional(),
 });
 
 export const listPostsQuerySchema = z.object({

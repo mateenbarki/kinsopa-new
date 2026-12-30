@@ -2,8 +2,6 @@ import { useEffect, useRef, useState } from 'react';
 import { Link, Navigate, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { PLAN_DEFINITIONS } from '@kinsopa/shared';
 import {
-  BarChart3,
-  CalendarDays,
   ChevronsUpDown,
   CircleUserRound,
   Home,
@@ -14,7 +12,6 @@ import {
   Plus,
   Settings,
   SquarePen,
-  X,
 } from 'lucide-react';
 import { Logo } from '../Logo';
 import { Button } from '../ui/Button';
@@ -30,14 +27,11 @@ interface NavItem {
   to: string;
   label: string;
   icon: typeof Home;
-  comingSoon?: boolean;
 }
 
 const PRIMARY_NAV: NavItem[] = [
   { to: '/app/home', label: 'Home', icon: Home },
   { to: '/app/posts', label: 'Posts', icon: SquarePen },
-  { to: '/app/calendar', label: 'Calendar', icon: CalendarDays, comingSoon: true },
-  { to: '/app/analytics', label: 'Analytics', icon: BarChart3, comingSoon: true },
   { to: '/app/connections', label: 'Connections', icon: Link2 },
 ];
 
@@ -53,20 +47,16 @@ function NavRow({ item, onNavigate }: { item: NavItem; onNavigate?: () => void }
       to={item.to}
       onClick={onNavigate}
       className={({ isActive }) =>
-        `relative flex items-center gap-2.5 rounded-control py-2 pl-3.5 pr-2 text-[13.5px] transition-colors ${
-          isActive ? 'bg-accent-soft font-semibold text-deep-pink' : 'text-muted hover:bg-soft hover:text-ink'
+        `relative flex items-center gap-2.5 rounded-control py-2.5 pl-3.5 pr-2 text-[14px] font-medium transition-colors ${
+          isActive ? 'bg-accent-soft text-rose' : 'text-muted hover:bg-soft hover:text-ink'
         }`
       }
     >
       {({ isActive }) => (
         <>
-          <item.icon className="size-4 shrink-0" aria-hidden="true" />
+          <item.icon className="size-[18px] shrink-0" aria-hidden="true" />
           <span className="flex-1">{item.label}</span>
-          {item.comingSoon ? (
-            <span className="rounded-full border border-line bg-surface px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wide text-muted">
-              Soon
-            </span>
-          ) : null}
+          {isActive ? <span className="size-1.5 rounded-full bg-rose" aria-hidden="true" /> : null}
         </>
       )}
     </NavLink>
@@ -221,7 +211,7 @@ export function AppShell() {
     setMoreOpen(false);
   }, [location.pathname]);
 
-  const openCompose = () => navigate('/app/compose');
+  const openCreate = () => navigate('/app/create');
   const planName = PLAN_DEFINITIONS.find((plan) => plan.key === workspace?.planKey)?.name;
 
   // Without a plan only Settings (billing, account deletion) opens. The API enforces it.
@@ -252,7 +242,7 @@ export function AppShell() {
         <div className="px-3 pt-3">
           <Button
             className="w-full"
-            onClick={openCompose}
+            onClick={openCreate}
             icon={<Plus className="size-4" aria-hidden="true" />}
           >
             Create
@@ -278,8 +268,16 @@ export function AppShell() {
             Settings
           </Link>
 
+          <a
+            href="mailto:feedback@kinsopa.com?subject=Kinsopa%20feedback"
+            className="flex items-center gap-2.5 rounded-control px-3 py-2 text-[13.5px] text-muted hover:bg-soft hover:text-ink"
+          >
+            <MessageSquare className="size-4" aria-hidden="true" />
+            Feedback
+          </a>
+
           <div className="flex items-center gap-2.5 rounded-control px-3 py-2">
-            <span className="flex size-7 shrink-0 items-center justify-center rounded-full bg-soft text-[11px] font-semibold text-ink">
+            <span className="flex size-7 shrink-0 items-center justify-center rounded-full bg-accent-soft text-[11px] font-semibold text-rose">
               {user?.imageUrl ? (
                 <img src={user.imageUrl} alt="" className="size-7 rounded-full object-cover" />
               ) : (
@@ -295,21 +293,13 @@ export function AppShell() {
             <button
               type="button"
               onClick={() => void signOut().then(() => navigate('/'))}
-              className="rounded-control p-1.5 text-muted hover:bg-canvas hover:text-ink"
+              className="rounded-control p-1.5 text-muted hover:bg-soft hover:text-ink"
               aria-label="Sign out"
               title="Sign out"
             >
               <LogOut className="size-4" aria-hidden="true" />
             </button>
           </div>
-
-          <a
-            href="mailto:feedback@kinsopa.com?subject=Kinsopa%20feedback"
-            className="flex items-center gap-2.5 rounded-control px-3 py-2 text-[13.5px] text-muted hover:bg-soft hover:text-ink"
-          >
-            <MessageSquare className="size-4" aria-hidden="true" />
-            Feedback
-          </a>
         </div>
       </aside>
 
@@ -332,8 +322,8 @@ export function AppShell() {
       </header>
 
       <main id="main" className="px-4 pb-28 pt-5 sm:px-6 lg:ml-[248px] lg:px-10 lg:pb-16 lg:pt-8">
-        <div className="mx-auto w-full max-w-5xl">
-          <Outlet context={{ openCompose }} />
+        <div className="mx-auto w-full max-w-[1100px]">
+          <Outlet context={{ openCreate }} />
         </div>
       </main>
 
@@ -348,7 +338,7 @@ export function AppShell() {
         <div className="flex items-center justify-center">
           <button
             type="button"
-            onClick={openCompose}
+            onClick={openCreate}
             className="-mt-5 flex size-12 items-center justify-center rounded-full bg-rose text-white"
             aria-label="Create"
           >

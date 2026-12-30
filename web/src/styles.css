@@ -5,30 +5,30 @@
   --color-brand-pink: #f25c9a;
   --color-peach: #f5c3a8;
   --color-deep-green: #0f6b4a;
-  --color-deep-pink: #b82567;
-  --color-rose: #b0235f;
-  --color-rose-hover: #8f1a4c;
+  --color-deep-pink: #f72d6b;
+  --color-rose: #f72d6b;
+  --color-rose-hover: #e01e5a;
   --color-demo: #f7f7f8;
-  --color-hairline: #e6e6e9;
-  --color-accent-soft: #fdf1f6;
-  --color-ink: #101312;
-  --color-muted: #5b625e;
-  --color-canvas: #ffffff;
-  --color-soft: #f6f7f5;
+  --color-hairline: #e7e8ec;
+  --color-accent-soft: #fff0f5;
+  --color-ink: #1f2433;
+  --color-muted: #5b6170;
+  --color-canvas: #f7f7f8;
+  --color-soft: #f7f7f8;
   --color-surface: #ffffff;
-  --color-line: #e7e8e3;
+  --color-line: #e7e8ec;
 
-  --font-sans: "Inter Variable", ui-sans-serif, system-ui, -apple-system, sans-serif;
+  --font-sans: "Plus Jakarta Sans Variable", ui-sans-serif, system-ui, -apple-system, sans-serif;
   --font-heading: "Plus Jakarta Sans Variable", ui-sans-serif, system-ui, sans-serif;
 
-  /* One set of radii for the whole product: pills for controls, 24px for cards. */
+  /* One set of radii for the whole product: pills for controls, 20px for cards. */
   --radius-pill: 999px;
   --radius-control: 999px;
   --radius-row: 14px;
   --radius-input: 16px;
   --radius-textarea: 20px;
   --radius-dropdown: 20px;
-  --radius-card: 24px;
+  --radius-card: 20px;
 }
 
 @layer base {
@@ -37,7 +37,7 @@
   }
 
   body {
-    background-color: var(--color-canvas);
+    background-color: #ffffff;
     color: var(--color-ink);
     font-family: var(--font-sans);
     font-feature-settings: "cv02", "cv03", "cv04";
@@ -54,7 +54,7 @@
   }
 
   :focus-visible {
-    outline: 2px solid var(--color-deep-pink);
+    outline: 2px solid var(--color-rose);
     outline-offset: 2px;
   }
 
@@ -90,6 +90,9 @@
   --color-demo: #f7f7f8;
   /* The marketing palette has one accent: list ticks are ink, not green. */
   --color-deep-green: #1f2433;
+  /* The site keeps its white page and its roomier 24px panels. */
+  --color-canvas: #ffffff;
+  --radius-card: 24px;
 
   font-family: var(--font-heading);
   font-size: 18px;
