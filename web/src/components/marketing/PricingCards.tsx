@@ -13,11 +13,15 @@ import { PlatformRow } from '../brand/PlatformRow';
 export function PricingCards({
   initialInterval = 'month',
   renderAction,
+  tone = 'app',
 }: {
   initialInterval?: BillingInterval;
   renderAction: (plan: PlanDefinition, interval: BillingInterval) => ReactNode;
+  /** `marketing` only changes scale and shadow; the numbers stay the same. */
+  tone?: 'app' | 'marketing';
 }) {
   const [interval, setBillingInterval] = useState<BillingInterval>(initialInterval);
+  const marketing = tone === 'marketing';
 
   return (
     <div>
@@ -41,11 +45,13 @@ export function PricingCards({
         </div>
       </div>
 
-      <div className="mx-auto mt-8 grid max-w-3xl gap-5 md:grid-cols-2">
+      <div className="mx-auto mt-8 grid max-w-3xl items-stretch gap-5 md:grid-cols-2">
         {PLAN_DEFINITIONS.map((plan) => (
           <article
             key={plan.key}
-            className={`flex flex-col rounded-card bg-surface p-6 text-left sm:p-7 ${plan.popular ? 'border-2 border-deep-pink' : 'border border-line'}`}
+            className={`flex h-full flex-col rounded-card bg-surface p-6 text-left sm:p-8 ${
+              plan.popular ? 'border-2 border-deep-pink' : 'border border-line'
+            } ${marketing ? 'shadow-[0_20px_40px_rgba(31,36,51,0.04)]' : ''}`}
           >
             <div className="flex items-center justify-between gap-2">
               <h3 className="text-xl text-ink">{plan.name}</h3>
@@ -54,7 +60,11 @@ export function PricingCards({
               ) : null}
             </div>
             <p className="mt-1 text-sm text-muted">{plan.audience}</p>
-            <p className="mt-5 font-heading text-4xl font-extrabold tracking-tight text-ink">
+            <p
+              className={`mt-5 font-heading font-extrabold tracking-tight text-ink ${
+                marketing ? 'text-[40px] md:text-[48px]' : 'text-4xl'
+              }`}
+            >
               {formatPrice(interval === 'year' ? yearlyPriceCents(plan.priceMonthlyCents) : plan.priceMonthlyCents)}
               <span className="ml-1 text-sm font-medium tracking-normal text-muted">/{interval}</span>
             </p>

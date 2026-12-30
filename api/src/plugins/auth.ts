@@ -2,6 +2,7 @@ import fp from 'fastify-plugin';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { UserRow } from '../db/schema.js';
 import { extractBearerToken, verifySessionToken } from '../auth/clerk.js';
+import { verifyDemoToken } from '../auth/demo.js';
 import { unauthorized } from '../lib/errors.js';
 import { ensureUser } from '../services/users.js';
 
@@ -20,6 +21,8 @@ export type UserIdResolver = (request: FastifyRequest) => Promise<string | null>
 export const defaultUserIdResolver: UserIdResolver = async (request) => {
   const token = extractBearerToken(request.headers.authorization);
   if (!token) return null;
+  // The development demo token is only ever verifiable outside production.
+  if (token.startsWith('demo.')) return verifyDemoToken(token);
   return verifySessionToken(token);
 };
 

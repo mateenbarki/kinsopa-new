@@ -3,7 +3,7 @@ import { Link, useSearchParams } from 'react-router-dom';
 import { Copy, ExternalLink, Plus, Search, Send, Trash2 } from 'lucide-react';
 import { PLATFORM_CAPABILITIES, PLATFORM_KEYS, type PostDTO } from '@kinsopa/shared';
 import { Card, CardBody, PageHeader } from '../../components/ui/Card';
-import { Button } from '../../components/ui/Button';
+import { Button, ButtonLink } from '../../components/ui/Button';
 import {
   AccountStatusPill,
   EmptyState,
@@ -14,7 +14,6 @@ import {
 import { PlatformMark } from '../../components/PlatformMark';
 import { Select } from '../../components/ui/Field';
 import { useToast } from '../../components/ui/Toast';
-import { useShell } from '../../lib/shell';
 import { useWorkspaceState } from '../../lib/workspace';
 import { useDeletePost, useDuplicatePost, usePosts, type PostsFilters } from '../../lib/queries';
 import { ApiClientError } from '../../lib/api';
@@ -28,7 +27,6 @@ const TABS: { key: PostsFilters['status']; label: string }[] = [
 
 export function PostsPage() {
   const { workspaceId } = useWorkspaceState();
-  const { openCompose } = useShell();
   const [params, setParams] = useSearchParams();
   const tab = (params.get('tab') ?? 'all') as PostsFilters['status'];
   const [search, setSearch] = useState('');
@@ -149,9 +147,9 @@ export function PostsPage() {
                 : 'Write your first post and it will show up here.'
           }
           action={
-            <Button onClick={openCompose} icon={<Plus className="size-4" aria-hidden="true" />}>
-              Write a post
-            </Button>
+            <ButtonLink to="/app/create" icon={<Plus className="size-4" aria-hidden="true" />}>
+              Create a post
+            </ButtonLink>
           }
         />
       ) : null}

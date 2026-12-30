@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { Link, Outlet, useLocation } from 'react-router-dom';
 import { Menu, X } from 'lucide-react';
 import { Logo } from '../Logo';
-import { ButtonLink } from '../ui/Button';
+import { MarketingButtonLink } from '../marketing/MarketingButton';
 import { useAuthState } from '../../lib/auth';
 import { signUpPath } from '../../lib/planLinks';
 import { PRODUCT_ITEMS, ProductMenu } from './ProductMenu';
@@ -12,9 +12,11 @@ const NAV = [
   { to: '/#faq', label: 'FAQ' },
 ];
 
-const FOOTER = [
-  { to: '/privacy', label: 'Privacy' },
+const FOOTER_LINKS = [
+  { to: '/pricing', label: 'Pricing' },
+  { to: '/#faq', label: 'FAQ' },
   { to: '/terms', label: 'Terms' },
+  { to: '/privacy', label: 'Privacy' },
   { to: '/data-deletion', label: 'Data deletion' },
 ];
 
@@ -32,8 +34,8 @@ export function MarketingLayout() {
       key={to}
       to={to}
       aria-current={isActive(to) ? 'page' : undefined}
-      className={`rounded-control px-3 py-2 text-sm font-medium transition-colors ${
-        isActive(to) ? 'bg-accent-soft text-deep-pink' : 'text-muted hover:bg-soft hover:text-ink'
+      className={`rounded-full px-3.5 py-2 text-[15px] font-medium transition-colors ${
+        isActive(to) ? 'bg-accent-soft text-rose' : 'text-muted hover:bg-soft hover:text-ink'
       }`}
     >
       {label}
@@ -41,32 +43,35 @@ export function MarketingLayout() {
   );
 
   return (
-    <div className="flex min-h-screen flex-col bg-canvas">
-      <header className="sticky top-0 z-30 border-b border-line bg-white/90 backdrop-blur">
-        <div className="mx-auto flex h-16 w-full max-w-6xl items-center justify-between gap-3 px-4 sm:px-5">
-          <Logo to="/" />
+    <div className="marketing-theme flex min-h-screen flex-col bg-white">
+      <header className="sticky top-0 z-30 border-b border-line bg-white">
+        <div className="mx-auto flex h-[72px] w-full max-w-[1200px] items-center justify-between gap-4 px-5 sm:px-6">
+          <Logo to="/" size={30} />
           <nav aria-label="Site" className="hidden items-center gap-1 md:flex">
             <ProductMenu active={PRODUCT_ITEMS.some((item) => isActive(item.to))} />
             {NAV.map((item) => pill(item.to, item.label))}
           </nav>
-          <div className="flex items-center gap-1 sm:gap-2">
+          <div className="flex items-center gap-2">
             {isSignedIn ? (
-              <ButtonLink to="/app/home" size="sm">
+              <MarketingButtonLink to="/app/home" size="nav">
                 Open app
-              </ButtonLink>
+              </MarketingButtonLink>
             ) : (
               <>
-                <Link to="/sign-in" className="whitespace-nowrap rounded-control px-3 py-2 text-sm font-semibold text-ink hover:bg-soft">
+                <Link
+                  to="/sign-in"
+                  className="hidden whitespace-nowrap rounded-full px-3.5 py-2 text-[15px] font-semibold text-ink transition-colors hover:bg-soft sm:inline-flex"
+                >
                   Sign in
                 </Link>
-                <ButtonLink to={signUpPath()} size="sm" className="whitespace-nowrap">
+                <MarketingButtonLink to={signUpPath()} size="nav" className="whitespace-nowrap">
                   Get started
-                </ButtonLink>
+                </MarketingButtonLink>
               </>
             )}
             <button
               type="button"
-              className="rounded-control p-2 text-ink hover:bg-soft md:hidden"
+              className="rounded-full p-2 text-ink transition-colors hover:bg-soft md:hidden"
               aria-label="Menu"
               aria-expanded={menuOpen}
               onClick={() => setMenuOpen((open) => !open)}
@@ -80,9 +85,9 @@ export function MarketingLayout() {
           <div className="absolute inset-x-0 top-full px-4 pb-4 md:hidden">
             <nav
               aria-label="Site"
-              className="rounded-card border border-line bg-surface p-3 shadow-[0_26px_60px_-24px_rgba(16,19,18,0.3)]"
+              className="rounded-[24px] border border-line bg-white p-3 shadow-[0_26px_60px_-24px_rgba(31,36,51,0.25)]"
             >
-              <p className="px-3 pb-1 pt-1.5 text-[11px] font-semibold uppercase tracking-wide text-muted">
+              <p className="px-3 pb-1 pt-1.5 text-[11px] font-bold uppercase tracking-[0.12em] text-muted">
                 Product
               </p>
               {PRODUCT_ITEMS.map((item) => (
@@ -90,10 +95,10 @@ export function MarketingLayout() {
                   key={item.to}
                   to={item.to}
                   onClick={() => setMenuOpen(false)}
-                  className="block rounded-row px-3 py-2.5 hover:bg-soft"
+                  className="block rounded-[14px] px-3 py-2.5 hover:bg-soft"
                 >
-                  <span className="block text-[13.5px] font-semibold text-ink">{item.title}</span>
-                  <span className="mt-0.5 block text-[12.5px] leading-5 text-muted">{item.description}</span>
+                  <span className="block text-[15px] font-semibold text-ink">{item.title}</span>
+                  <span className="mt-0.5 block text-[13px] leading-5 text-muted">{item.description}</span>
                 </Link>
               ))}
               <div className="my-2 border-t border-line" />
@@ -102,13 +107,22 @@ export function MarketingLayout() {
                   key={item.to}
                   to={item.to}
                   onClick={() => setMenuOpen(false)}
-                  className={`block rounded-row px-3 py-2.5 text-[13.5px] font-semibold ${
-                    isActive(item.to) ? 'bg-accent-soft text-deep-pink' : 'text-ink hover:bg-soft'
+                  className={`block rounded-[14px] px-3 py-2.5 text-[15px] font-semibold ${
+                    isActive(item.to) ? 'bg-accent-soft text-rose' : 'text-ink hover:bg-soft'
                   }`}
                 >
                   {item.label}
                 </Link>
               ))}
+              {isSignedIn ? null : (
+                <Link
+                  to="/sign-in"
+                  onClick={() => setMenuOpen(false)}
+                  className="block rounded-[14px] px-3 py-2.5 text-[15px] font-semibold text-ink hover:bg-soft"
+                >
+                  Sign in
+                </Link>
+              )}
             </nav>
           </div>
         ) : null}
@@ -118,20 +132,26 @@ export function MarketingLayout() {
         <Outlet />
       </main>
 
-      <footer className="border-t border-line">
-        <div className="mx-auto flex w-full max-w-6xl flex-col items-center justify-between gap-5 px-5 py-8 text-sm text-muted sm:flex-row">
-          <Logo />
-          <nav aria-label="Footer" className="flex flex-wrap justify-center gap-x-6 gap-y-2">
-            {FOOTER.map((item) => (
-              <Link key={item.to} to={item.to} className="hover:text-deep-pink">
+      <footer className="border-t border-line bg-soft">
+        <div className="mx-auto flex w-full max-w-[1200px] flex-col gap-8 px-5 py-12 sm:px-6 md:flex-row md:items-start md:justify-between">
+          <div className="max-w-sm">
+            <Logo />
+            <p className="mt-3 text-[15px] leading-6 text-muted">
+              Write a post once, fine-tune it for each platform and publish to all your connected
+              accounts together.
+            </p>
+          </div>
+          <nav aria-label="Footer" className="flex flex-wrap gap-x-7 gap-y-3 text-[15px] text-muted">
+            {FOOTER_LINKS.map((item) => (
+              <Link key={item.to} to={item.to} className="rounded-full transition-colors hover:text-rose">
                 {item.label}
               </Link>
             ))}
-            <a href="mailto:hello@kinsopa.com" className="hover:text-deep-pink">
+            <a href="mailto:hello@kinsopa.com" className="rounded-full transition-colors hover:text-rose">
               Contact
             </a>
           </nav>
-          <p>© {new Date().getFullYear()} Kinsopa</p>
+          <p className="text-[15px] text-muted">© {new Date().getFullYear()} Kinsopa</p>
         </div>
       </footer>
     </div>

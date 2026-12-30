@@ -10,6 +10,7 @@ import {
 import type { MeDTO, WorkspaceSummaryDTO } from '@kinsopa/shared';
 import { useMe } from './queries';
 import { useAuthState } from './auth';
+import { ApiClientError } from './api';
 
 const STORAGE_KEY = 'kinsopa.activeWorkspace';
 
@@ -27,8 +28,16 @@ interface WorkspaceState {
 const WorkspaceContext = createContext<WorkspaceState | null>(null);
 
 export function WorkspaceProvider({ children }: { children: ReactNode }) {
-  const { isSignedIn, isLoaded } = useAuthState();
+  const { isSignedIn, isLoaded, signOut } = useAuthState();
   const { data, isLoading, error, refetch } = useMe(isLoaded && isSignedIn);
+
+  // A session the API no longer accepts — expired, or a demo session from before
+  // a restart — is signed out, rather than leaving the app on an error screen
+  // whose "try again" can never succeed.
+  const unauthorized = error instanceof ApiClientError && error.status === 401;
+  useEffect(() => {
+    if (unauthorized) void signOut();
+  }, [unauthorized, signOut]);
   const [selectedId, setSelectedId] = useState<string | null>(() =>
     typeof window === 'undefined' ? null : window.localStorage.getItem(STORAGE_KEY),
   );

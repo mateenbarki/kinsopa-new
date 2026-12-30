@@ -56,6 +56,15 @@ const envSchema = z.object({
     .default('0')
     .transform((value) => value === '1'),
 
+  /**
+   * Development-only demo account behind "Demo sign in (dev only)". Production
+   * ignores it, so the endpoint is off even if the variable is left set.
+   */
+  DEMO_SIGN_IN: z
+    .enum(['0', '1'])
+    .default('0')
+    .transform((value) => value === '1'),
+
   LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace']).default('info'),
 });
 
@@ -79,6 +88,9 @@ export const env = load();
 export const authConfigured = Boolean(env.CLERK_SECRET_KEY);
 export const webhookConfigured = Boolean(env.CLERK_WEBHOOK_SECRET);
 export const tokenEncryptionConfigured = Boolean(env.TOKEN_ENCRYPTION_KEY);
+
+/** The demo account is a development tool: production never exposes it. */
+export const demoSignInEnabled = env.NODE_ENV !== 'production' && env.DEMO_SIGN_IN;
 
 /** Default origin used when WEB_ORIGIN is unset, so local dev still works. */
 export const allowedOrigins = env.WEB_ORIGIN.length
