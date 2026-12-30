@@ -16,7 +16,7 @@ function platformAnswer(): string {
 
 export function Faq() {
   return (
-    <div className="divide-y divide-line border-y border-line text-left">
+    <div className="divide-y divide-line rounded-[24px] border border-line px-5 text-left sm:px-7">
       <Item question="Which platforms can I post to?">
         <p>{platformAnswer()}</p>
         <PlatformRow size="small" className="mt-4 flex" />
@@ -38,11 +38,11 @@ export function Faq() {
 function Item({ question, children }: { question: string; children: ReactNode }) {
   return (
     <details className="group">
-      <summary className="flex cursor-pointer list-none items-center justify-between gap-4 py-5 font-heading font-bold text-ink [&::-webkit-details-marker]:hidden">
+      <summary className="flex cursor-pointer list-none items-center justify-between gap-4 py-5 text-[18px] font-bold text-ink [&::-webkit-details-marker]:hidden">
         {question}
-        <Plus className="size-5 shrink-0 transition-transform group-open:rotate-45" aria-hidden="true" />
+        <Plus className="size-5 shrink-0 text-rose transition-transform group-open:rotate-45" aria-hidden="true" />
       </summary>
-      <div className="pb-5 text-[15px] leading-7 text-muted">{children}</div>
+      <div className="pb-5 text-[16px] leading-[1.6] text-muted">{children}</div>
     </details>
   );
 }

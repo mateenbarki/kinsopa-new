@@ -2,13 +2,13 @@ import { PLATFORM_CAPABILITIES, PLATFORM_DISPLAY_ORDER } from '@kinsopa/shared';
 import { PlatformIcon } from './PlatformIcon';
 
 const SIZES = {
-  hero: { row: 'gap-5 sm:gap-6', icon: 'size-6 sm:size-7' },
+  large: { row: 'gap-5', icon: 'size-8' },
   small: { row: 'gap-3', icon: 'size-[18px]' },
 };
 
 /** Every platform in one evenly spaced row, each in its own colours. */
 export function PlatformRow({
-  size = 'hero',
+  size = 'large',
   className = '',
 }: {
   size?: keyof typeof SIZES;

@@ -5,23 +5,23 @@ import { ChevronDown } from 'lucide-react';
 /** The three homepage sections the Product menu opens. */
 export const PRODUCT_ITEMS = [
   {
-    to: '/#how-it-works',
-    title: 'How it works',
-    description: 'Write once, then publish in three steps.',
+    to: '/#cross-posting',
+    title: 'Cross-posting',
+    description: 'Write once, then publish everywhere.',
+  },
+  {
+    to: '/#scheduling',
+    title: 'Scheduling',
+    description: 'Plan the week ahead of time.',
   },
   {
     to: '/#platforms',
     title: 'Platforms',
-    description: 'See how each network lays out your post.',
-  },
-  {
-    to: '/#status',
-    title: 'Publishing status',
-    description: 'Follow each account as its post goes live.',
+    description: 'Every network Kinsopa posts to.',
   },
 ];
 
-const ITEM_CLASS = 'block rounded-row px-3 py-2.5 transition-colors hover:bg-soft focus-visible:bg-soft';
+const ITEM_CLASS = 'block rounded-[14px] px-3 py-2.5 transition-colors hover:bg-soft focus-visible:bg-soft';
 
 export function ProductMenu({ active }: { active: boolean }) {
   const [open, setOpen] = useState(false);
@@ -79,8 +79,8 @@ export function ProductMenu({ active }: { active: boolean }) {
             close(true);
           }
         }}
-        className={`inline-flex items-center gap-1 rounded-control px-3 py-2 text-sm font-medium transition-colors ${
-          active ? 'bg-accent-soft text-deep-pink' : 'text-muted hover:bg-soft hover:text-ink'
+        className={`inline-flex items-center gap-1 rounded-full px-3.5 py-2 text-[15px] font-medium transition-colors ${
+          active ? 'bg-accent-soft text-rose' : 'text-muted hover:bg-soft hover:text-ink'
         }`}
       >
         Product
@@ -116,7 +116,7 @@ export function ProductMenu({ active }: { active: boolean }) {
               close();
             }
           }}
-          className="absolute left-1/2 top-[calc(100%+10px)] z-40 w-[320px] -translate-x-1/2 rounded-dropdown border border-line bg-surface p-2 text-left shadow-[0_26px_60px_-24px_rgba(16,19,18,0.3)]"
+          className="absolute left-1/2 top-[calc(100%+10px)] z-40 w-[320px] -translate-x-1/2 rounded-[24px] border border-line bg-white p-2 text-left shadow-[0_26px_60px_-24px_rgba(31,36,51,0.25)]"
         >
           {PRODUCT_ITEMS.map((item, index) => (
             <Link
@@ -129,8 +129,8 @@ export function ProductMenu({ active }: { active: boolean }) {
               onClick={() => close()}
               className={ITEM_CLASS}
             >
-              <span className="block text-[13.5px] font-semibold text-ink">{item.title}</span>
-              <span className="mt-0.5 block text-[12.5px] leading-5 text-muted">{item.description}</span>
+              <span className="block text-[15px] font-semibold text-ink">{item.title}</span>
+              <span className="mt-0.5 block text-[13px] leading-5 text-muted">{item.description}</span>
             </Link>
           ))}
         </div>

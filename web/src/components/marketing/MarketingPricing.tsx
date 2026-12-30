@@ -1,5 +1,5 @@
 import { PricingCards } from './PricingCards';
-import { ButtonLink } from '../ui/Button';
+import { MarketingButtonLink } from './MarketingButton';
 import { useAuthState } from '../../lib/auth';
 import { choosePlanPath, signUpPath } from '../../lib/planLinks';
 
@@ -8,16 +8,18 @@ export function MarketingPricing() {
   const { isSignedIn } = useAuthState();
   return (
     <PricingCards
+      tone="marketing"
       renderAction={(plan, interval) => {
         const chosen = choosePlanPath(plan.key, interval);
         return (
-          <ButtonLink
+          <MarketingButtonLink
             to={isSignedIn ? chosen : signUpPath(chosen)}
             variant={plan.popular ? 'primary' : 'secondary'}
+            arrow={plan.popular}
             className="w-full"
           >
             Choose {plan.name}
-          </ButtonLink>
+          </MarketingButtonLink>
         );
       }}
     />

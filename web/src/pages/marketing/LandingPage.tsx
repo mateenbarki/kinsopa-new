@@ -1,92 +1,81 @@
-import type { ReactNode } from 'react';
-import { ArrowRight, ShieldCheck } from 'lucide-react';
 import { PLAN_DEFINITIONS, formatPrice } from '@kinsopa/shared';
 import { PlatformRow } from '../../components/brand/PlatformRow';
-import { Logo } from '../../components/Logo';
-import { ButtonLink } from '../../components/ui/Button';
 import { Faq } from '../../components/marketing/Faq';
-import { HeroDemo } from '../../components/marketing/HeroDemo';
 import { MarketingPricing } from '../../components/marketing/MarketingPricing';
-import { PlatformExplorer } from '../../components/marketing/PlatformExplorer';
-import { StatusDemo } from '../../components/marketing/StatusDemo';
-import { Steps } from '../../components/marketing/Steps';
+import { MarketingButtonLink } from '../../components/marketing/MarketingButton';
+import { CrossPosting } from '../../components/marketing/CrossPosting';
+import { Scheduling } from '../../components/marketing/Scheduling';
+import { PlatformGrid } from '../../components/marketing/PlatformGrid';
 import { useStartPath } from '../../lib/planLinks';
 
 const FROM_PRICE = formatPrice(Math.min(...PLAN_DEFINITIONS.map((plan) => plan.priceMonthlyCents)));
+
+/** 112px between sections on desktop, 64px on mobile: 56/56 and 32/32 per side. */
+const SECTION = 'border-t border-line px-5 py-8 md:py-14';
+const H2 = 'text-center text-[32px] font-bold leading-[1.1] tracking-[-0.02em] text-ink md:text-[48px]';
+const LEAD = 'mx-auto mt-4 max-w-[60ch] text-center text-[18px] leading-[1.6] text-muted';
 
 export function LandingPage() {
   const startPath = useStartPath();
 
   return (
     <>
-      <section className="relative isolate overflow-x-clip px-5 pb-12 pt-4 text-center sm:pt-6">
-        <h1 className="mx-auto font-extrabold text-ink text-[40px] leading-[1.03] tracking-[-0.04em] md:text-[60px]">
-          <span className="block">Post once.</span> <span className="block">Show up everywhere.</span>
-        </h1>
-        <p className="mx-auto mt-3.5 max-w-xl text-base leading-7 text-muted md:text-lg">
-          Write your post, fine-tune it for each platform and publish to all your accounts together.
-        </p>
-        <ButtonLink
-          to={startPath}
-          size="lg"
-          className="mt-5"
-          iconRight={<ArrowRight className="size-4" aria-hidden="true" />}
-        >
-          Get started
-        </ButtonLink>
-        <p className="mt-2.5 text-sm text-muted">From {FROM_PRICE} a month. Cancel anytime.</p>
-        <p className="mt-4 text-[11px] font-semibold uppercase tracking-[0.14em] text-muted">Publish to</p>
-        <PlatformRow className="mt-2" />
-        <div className="mt-6">
-          <HeroDemo />
+      <section className="px-5 pb-8 pt-14 text-center md:pb-14 md:pt-20">
+        <div className="mx-auto max-w-[1200px]">
+          <PlatformRow size="large" />
+          <h1 className="mx-auto mt-8 max-w-[15ch] text-[40px] font-bold leading-[1.05] tracking-[-0.03em] text-ink md:mt-10 md:text-[68px]">
+            <span className="block">Post once.</span>
+            <span className="block">Show up everywhere.</span>
+          </h1>
+          <p className="mx-auto mt-6 max-w-[52ch] text-[18px] leading-[1.6] text-muted">
+            Write your post, fine-tune it for each platform and publish to all your accounts
+            together.
+          </p>
+          <div className="mt-9">
+            <MarketingButtonLink to={startPath} arrow>
+              Get started
+            </MarketingButtonLink>
+          </div>
+          <p className="mt-4 text-[15px] text-muted">From {FROM_PRICE} a month. Cancel anytime.</p>
         </div>
       </section>
 
-      <Section id="how-it-works" title="Three steps">
-        <Steps />
-      </Section>
+      <CrossPosting />
+      <Scheduling />
+      <PlatformGrid />
 
-      <Section id="platforms" title="Made for each platform">
-        <PlatformExplorer />
-      </Section>
-
-      <Section id="status" title="One failed post never holds back the rest." narrow>
-        <StatusDemo />
-      </Section>
-
-      <section className="border-y border-line bg-soft px-5 py-10">
-        <p className="mx-auto flex max-w-3xl flex-col items-center gap-3 text-center font-heading text-lg font-bold text-ink sm:flex-row sm:justify-center">
-          <ShieldCheck className="size-6 shrink-0 text-deep-pink" aria-hidden="true" />
-          Your media passes through and is then deleted. We don’t keep a copy.
-        </p>
+      <section id="pricing" className={`scroll-mt-24 ${SECTION}`}>
+        <div className="mx-auto max-w-[1200px]">
+          <h2 className={H2}>Simple pricing</h2>
+          <p className={LEAD}>Both plans include every platform and unlimited posts.</p>
+          <div className="mt-10">
+            <MarketingPricing />
+          </div>
+        </div>
       </section>
 
-      <Section id="pricing" title="Pricing">
-        <MarketingPricing />
-      </Section>
+      <section id="faq" className={`scroll-mt-24 ${SECTION}`}>
+        <div className="mx-auto max-w-[820px]">
+          <h2 className={`mb-10 ${H2}`}>Questions</h2>
+          <Faq />
+        </div>
+      </section>
 
-      <Section id="faq" title="Questions" narrow>
-        <Faq />
-      </Section>
-
-      <section className="bg-ink px-5 py-20 text-center">
-        <Logo tone="light" size={36} />
-        <h2 className="mx-auto mt-6 max-w-[16ch] text-3xl text-white md:text-5xl">Your content. Everywhere.</h2>
-        <ButtonLink to={startPath} size="lg" variant="inverse" className="mt-8">
-          Get started
-        </ButtonLink>
+      <section className="px-5 pb-8 pt-8 md:pb-14 md:pt-14">
+        <div className="mx-auto max-w-[1200px] rounded-[24px] bg-accent-soft px-6 py-14 text-center md:py-20">
+          <h2 className="mx-auto max-w-[20ch] text-[32px] font-bold leading-[1.1] tracking-[-0.02em] text-ink md:text-[48px]">
+            Ready to post everywhere?
+          </h2>
+          <p className="mx-auto mt-4 max-w-[52ch] text-[18px] leading-[1.6] text-muted">
+            Write it once, adjust it per platform and publish to every account together.
+          </p>
+          <div className="mt-8 flex justify-center">
+            <MarketingButtonLink to={startPath} arrow>
+              Get started
+            </MarketingButtonLink>
+          </div>
+        </div>
       </section>
     </>
-  );
-}
-
-function Section({ id, title, narrow, children }: { id?: string; title: string; narrow?: boolean; children: ReactNode }) {
-  return (
-    <section id={id} className="scroll-mt-20 px-5 py-16 md:py-24">
-      <div className={`mx-auto ${narrow ? 'max-w-2xl' : 'max-w-5xl'}`}>
-        <h2 className="mx-auto mb-10 max-w-[20ch] text-center text-3xl text-ink md:text-[40px] md:leading-[1.15]">{title}</h2>
-        {children}
-      </div>
-    </section>
   );
 }

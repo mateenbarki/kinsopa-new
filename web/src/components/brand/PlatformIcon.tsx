@@ -2,7 +2,7 @@ import { useId } from 'react';
 import type { PlatformKey } from '@kinsopa/shared';
 import { PLATFORM_PATHS } from './platformPaths';
 
-const COLOURS: Record<PlatformKey, string> = {
+export const PLATFORM_COLORS: Record<PlatformKey, string> = {
   x: '#000000',
   instagram: '#E4405F',
   linkedin: '#0A66C2',
@@ -56,7 +56,7 @@ export function PlatformIcon({
           </linearGradient>
         </defs>
       ) : null}
-      <path d={PLATFORM_PATHS[platform]} fill={gradient ? `url(#${gradientId})` : COLOURS[platform]} />
+      <path d={PLATFORM_PATHS[platform]} fill={gradient ? `url(#${gradientId})` : PLATFORM_COLORS[platform]} />
     </svg>
   );
 }
