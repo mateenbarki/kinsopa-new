@@ -86,9 +86,20 @@ export interface PlatformCapabilities {
   };
 }
 
+/**
+ * Platforms that are not shown anywhere in the product yet. X is kept in the
+ * capability config so its adapter can be added later without touching the
+ * shared contract, but it must not appear in the UI, in lists or in copy.
+ */
+export const HIDDEN_PLATFORM_KEYS: readonly PlatformKey[] = ['x'];
+
+/** Every platform the product may show: all keys minus the hidden ones. */
+export const VISIBLE_PLATFORM_KEYS: readonly PlatformKey[] = PLATFORM_KEYS.filter(
+  (key) => !HIDDEN_PLATFORM_KEYS.includes(key),
+);
+
 /** The order platforms appear in wherever they are listed for the public. */
 export const PLATFORM_DISPLAY_ORDER: readonly PlatformKey[] = [
-  'x',
   'instagram',
   'linkedin',
   'facebook',
@@ -360,6 +371,10 @@ export const PLATFORM_CAPABILITIES: Record<PlatformKey, PlatformCapabilities> = 
     supports: { editPublished: false, deletePublished: false },
   },
 
+  /**
+   * Hidden from the product (see HIDDEN_PLATFORM_KEYS). The capability config is
+   * kept so the adapter can be switched on later; nothing reads it while hidden.
+   */
   x: {
     key: 'x',
     label: 'X',

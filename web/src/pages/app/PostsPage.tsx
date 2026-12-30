@@ -1,7 +1,7 @@
 import { useDeferredValue, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { Copy, ExternalLink, Plus, Search, Send, Trash2 } from 'lucide-react';
-import { PLATFORM_CAPABILITIES, PLATFORM_KEYS, type PostDTO } from '@kinsopa/shared';
+import { PLATFORM_CAPABILITIES, VISIBLE_PLATFORM_KEYS, type PostDTO } from '@kinsopa/shared';
 import { Card, CardBody, PageHeader } from '../../components/ui/Card';
 import { Button, ButtonLink } from '../../components/ui/Button';
 import {
@@ -110,7 +110,7 @@ export function PostsPage() {
             className="w-full rounded-input border border-line bg-surface px-3 py-2 text-sm text-ink focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-deep-pink"
           >
             <option value="">All platforms</option>
-            {PLATFORM_KEYS.map((key) => (
+            {VISIBLE_PLATFORM_KEYS.map((key) => (
               <option key={key} value={key}>
                 {PLATFORM_CAPABILITIES[key].label}
               </option>

@@ -19,7 +19,7 @@ export const healthRoutes: FastifyPluginAsync = async (app) => {
 
   app.get('/', async () => ({
     name: 'Kinsopa API',
-    tagline: 'Your content. Everywhere.',
+    tagline: 'Post to every platform at once.',
     docs: '/healthz',
   }));
 };

@@ -1,0 +1,203 @@
+# TikTok
+
+Posts videos and photo carousels through the **Content Posting API**. An unaudited app can
+only post privately (`SELF_ONLY`). Capability config: `PLATFORM_CAPABILITIES.tiktok`.
+
+> TikTok's posting API, its required UI fields and its audit rules change often. Follow
+> TikTok's current Content Sharing Guidelines in full — they are mandatory, not advice.
+
+---
+
+## 1. What you need before starting
+
+- A TikTok account (a dedicated test account is best).
+- A TikTok developer account: <https://developers.tiktok.com>.
+- A **verified domain** if you want photo posts (they are pulled from a URL).
+- A privacy policy URL on the public site.
+
+## 2. Create the app
+
+1. developers.tiktok.com → **Manage apps** → **Connect an app**.
+2. Add products: **Login Kit** and **Content Posting API**.
+3. Configure the redirect URI:
+   `https://api.kinsopa.com/v1/oauth/tiktok/callback` (+ localhost).
+4. Scopes: `user.info.basic`, `video.publish`, `video.upload`.
+5. Copy **Client key** and **Client secret** into `TIKTOK_CLIENT_KEY` /
+   `TIKTOK_CLIENT_SECRET`.
+6. Set the app's privacy policy URL and terms URL, or the app cannot be submitted for audit.
+7. Submit for **audit** to leave sandbox/private-only mode.
+
+## 3. OAuth (PKCE)
+
+```
+GET https://www.tiktok.com/v2/auth/authorize/
+  ?client_key=<CLIENT_KEY>
+  &scope=user.info.basic,video.publish,video.upload
+  &response_type=code
+  &redirect_uri=https://api.kinsopa.com/v1/oauth/tiktok/callback
+  &state=<single-use state>
+  &code_challenge=<S256(verifier)>
+  &code_challenge_method=S256
+```
+
+Exchange (form-encoded):
+
+```
+POST https://open.tiktokapis.com/v2/oauth/token/
+  client_key, client_secret, code, grant_type=authorization_code, redirect_uri
+→ { access_token, expires_in: 86400, refresh_token, refresh_expires_in: 31536000,
+    open_id, scope, token_type }
+```
+
+- Access token: 24 hours. Refresh token: 365 days, **and it rotates on every refresh** — store
+  the new one or the account breaks.
+- `open_id` → `social_accounts.external_id`.
+
+Refresh:
+
+```
+POST https://open.tiktokapis.com/v2/oauth/token/
+  client_key, client_secret, grant_type=refresh_token, refresh_token
+```
+
+Revoke: `POST https://open.tiktokapis.com/v2/oauth/revoke/` with the access token.
+
+Profile:
+
+```
+GET https://open.tiktokapis.com/v2/user/info/?fields=open_id,union_id,avatar_url,display_name
+```
+
+## 4. Before every post: creator info
+
+TikTok requires the posting screen to show the creator's details and available privacy
+options, fetched live:
+
+```
+POST https://open.tiktokapis.com/v2/post/publish/creator_info/query/
+Authorization: Bearer <token>
+→ { data: { creator_username, creator_nickname, creator_avatar_url,
+            privacy_level_options: ["PUBLIC_TO_EVERYONE","MUTUAL_FOLLOW_FRIENDS",
+                                    "FOLLOWER_OF_CREATOR","SELF_ONLY"],
+            max_video_post_duration_sec,
+            comment_disabled, duet_disabled, stitch_disabled } }
+```
+
+The composer must then:
+
+- show the nickname and avatar,
+- offer only the returned privacy options, with **no default selected**,
+- check the video length against `max_video_post_duration_sec`,
+- leave comment/duet/stitch **unchecked** (enabled) unless the user changes them,
+- keep commercial-content disclosure **off** by default,
+- show the text **"By posting, you agree to TikTok's Music Usage Confirmation"**,
+- show a preview.
+
+That is why `tiktok` is the platform with the most `options` on the variant.
+
+## 5. Publishing a video — direct post
+
+```
+POST https://open.tiktokapis.com/v2/post/publish/video/init/
+{
+  "post_info": {
+    "title": "<caption, ≤2200 chars>",
+    "privacy_level": "SELF_ONLY",
+    "disable_comment": false,
+    "disable_duet": false,
+    "disable_stitch": false,
+    "video_cover_timestamp_ms": 1000
+  },
+  "source_info": {
+    "source": "FILE_UPLOAD",
+    "video_size": 12345678,
+    "chunk_size": 10485760,
+    "total_chunk_count": 2
+  }
+}
+→ { data: { publish_id, upload_url } }
+```
+
+Then `PUT` the bytes to `upload_url` with `Content-Range` headers (chunks of at least 5MB,
+except the last; a single chunk is fine for small files). Then poll:
+
+```
+POST https://open.tiktokapis.com/v2/post/publish/status/fetch/
+{ "publish_id": "<publish_id>" }
+→ { data: { status: "PROCESSING_UPLOAD" | "PROCESSING_DOWNLOAD" | "PUBLISH_COMPLETE"
+                  | "FAILED", fail_reason, publicaly_available_post_id: [ids] } }
+```
+
+Store `publish_id` in `remote_container_id` before polling. The live link is
+`https://www.tiktok.com/@{username}/video/{id}` using the id from
+`publicaly_available_post_id` (TikTok's own spelling) and the stored username.
+
+**Inbox upload** (`/v2/post/publish/inbox/video/init/`) is the alternative: it sends the video
+to the user's TikTok inbox for them to finish in the app. Use it only if you want a
+"finish on TikTok" flow; direct post is what this product promises.
+
+## 6. Publishing photos
+
+```
+POST https://open.tiktokapis.com/v2/post/publish/content/init/
+{
+  "post_info": { "title": "…", "description": "…", "privacy_level": "…",
+                 "auto_add_music": true },
+  "source_info": { "source": "PULL_FROM_URL",
+                   "photo_cover_index": 0,
+                   "photo_images": ["https://api.kinsopa.com/v1/media/…?exp=…&sig=…"] }
+}
+```
+
+- `PULL_FROM_URL` requires every URL to be on a **verified domain** (verify it in the TikTok
+  developer console: `api.kinsopa.com`). Signed media URLs from `media-relay.md` satisfy the
+  fetch, but the domain must be verified first.
+- Up to 35 images, JPEG/PNG/WebP.
+
+## 7. Media and limits
+
+- Video: MP4/MOV, up to 4GB, 1–600 seconds (TikTok enforces the account's own max — read it
+  from `creator_info`).
+- Caption: 2,200 characters, 20 hashtags, no clickable links.
+- No text-only posts.
+- Posting endpoints are rate-limited per access token (roughly 6 requests/minute). Serialise
+  uploads per account.
+
+## 8. Unaudited vs audited
+
+| | Unaudited | Audited |
+| --- | --- | --- |
+| Privacy options | `SELF_ONLY` only | all returned options |
+| Who sees the post | only the creator | public |
+| What Kinsopa shows | a label: "TikTok posts stay private until TikTok approves Kinsopa" | nothing extra |
+
+Enforce this server-side: if the app is unaudited, force `privacy_level = SELF_ONLY` regardless
+of what the client sends, and say so in the UI.
+
+## 9. Kinsopa env
+
+```
+TIKTOK_CLIENT_KEY=…
+TIKTOK_CLIENT_SECRET=…
+```
+
+## 10. Adapter checklist
+
+- [ ] `validate()` — media required, duration from `creator_info`, privacy chosen
+- [ ] `publish()` — `creator_info` → init → chunked PUT → poll status
+- [ ] `getStatus()` — `publish/status/fetch` by `publish_id`
+- [ ] `refreshToken()` — store the rotated refresh token, always
+- [ ] `revoke()` — `/v2/oauth/revoke/`
+- [ ] force `SELF_ONLY` while unaudited
+- [ ] music-usage text rendered in the composer
+- [ ] data-deletion callback
+- [ ] `live: true` after audit
+
+## 11. How to test
+
+1. In sandbox mode, connect a test account and confirm `SELF_ONLY` is the only privacy option.
+2. Publish a 10-second video; watch the status go `PROCESSING_UPLOAD` → `PUBLISH_COMPLETE`.
+3. Try a video longer than `max_video_post_duration_sec` — blocked before upload with the
+   exact limit.
+4. Refresh twice in a row and confirm the second refresh still works (rotating tokens).
+5. Publish a 3-photo post from a verified domain.
