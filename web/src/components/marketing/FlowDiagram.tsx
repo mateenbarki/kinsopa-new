@@ -140,7 +140,7 @@ export function FlowDiagram() {
                   <path
                     d="M6 11.5 L9.5 15 L16 7"
                     fill="none"
-                    stroke="#f72d6b"
+                    stroke="#2ebd7a"
                     strokeWidth="2.5"
                     strokeLinecap="round"
                     strokeLinejoin="round"

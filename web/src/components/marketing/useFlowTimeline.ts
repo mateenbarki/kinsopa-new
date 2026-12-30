@@ -6,7 +6,8 @@ import { useEffect, type RefObject } from 'react';
  */
 const TIMING = {
   inbound: 800,
-  pulse: 200,
+  /** The K's breath runs *under* the split, so it moves with the dots. */
+  pulse: 520,
   outbound: 900,
   settle: 300,
   hold: 1200,
@@ -15,7 +16,9 @@ const TIMING = {
 } as const;
 
 const INBOUND_END = TIMING.inbound;
-const OUTBOUND_START = INBOUND_END + TIMING.pulse;
+/** The post splits at the instant it reaches the K — never before. */
+const OUTBOUND_START = INBOUND_END;
+const PULSE_END = INBOUND_END + TIMING.pulse;
 const OUTBOUND_END = OUTBOUND_START + TIMING.outbound;
 const SETTLE_END = OUTBOUND_END + TIMING.settle;
 const HOLD_END = SETTLE_END + TIMING.hold;
@@ -83,9 +86,10 @@ export function useFlowTimeline(
         setOpacity(inboundDot, 0);
       }
 
-      // b) The K takes the post and pulses once, gently.
-      if (time >= INBOUND_END && time < OUTBOUND_START) {
-        const scale = 1 + 0.06 * Math.sin(Math.PI * ((time - INBOUND_END) / TIMING.pulse));
+      // b) The K takes the post and breathes once while it sends it on, so the
+      // pulse and the split share the same beat.
+      if (time >= INBOUND_END && time < PULSE_END) {
+        const scale = 1 + 0.055 * Math.sin(Math.PI * ((time - INBOUND_END) / TIMING.pulse));
         hubGroup.setAttribute(
           'transform',
           `translate(${hub.x} ${hub.y}) scale(${scale.toFixed(3)}) translate(${-hub.x} ${-hub.y})`,
