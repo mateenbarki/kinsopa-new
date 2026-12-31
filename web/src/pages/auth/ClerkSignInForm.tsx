@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { useSignIn } from '@clerk/react';
 import { Button } from '../../components/ui/Button';
 import { TextInput } from '../../components/ui/Field';
+import { PasswordInput } from '../../components/ui/PasswordInput';
 import { OrDivider, SocialButtons, type SocialStrategy } from './SocialButtons';
 import { useAuthDestination } from './clerkAuth';
 
@@ -317,9 +318,8 @@ export function ClerkSignInForm({ returnPath }: { returnPath: string }) {
     return (
       <form onSubmit={submitNewPassword} className="space-y-4">
         <p className="text-[14px] leading-6 text-muted">Choose a new password for your account.</p>
-        <TextInput
+        <PasswordInput
           label="New password"
-          type="password"
           autoComplete="new-password"
           autoFocus
           required
@@ -352,9 +352,8 @@ export function ClerkSignInForm({ returnPath }: { returnPath: string }) {
           error={fieldMessage('identifier')}
           className="h-12"
         />
-        <TextInput
+        <PasswordInput
           label="Password"
-          type="password"
           autoComplete="current-password"
           required
           value={password}

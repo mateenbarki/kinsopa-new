@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { useSignUp } from '@clerk/react';
 import { Button } from '../../components/ui/Button';
 import { TextInput } from '../../components/ui/Field';
+import { PasswordInput } from '../../components/ui/PasswordInput';
 import { OrDivider, SocialButtons, type SocialStrategy } from './SocialButtons';
 import { useAuthDestination } from './clerkAuth';
 
@@ -216,9 +217,8 @@ export function ClerkSignUpForm({ returnPath }: { returnPath: string }) {
           error={fieldMessage('emailAddress')}
           className="h-12"
         />
-        <TextInput
+        <PasswordInput
           label="Password"
-          type="password"
           autoComplete="new-password"
           required
           value={password}
