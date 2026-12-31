@@ -5,6 +5,7 @@ import { TextInput } from '../../components/ui/Field';
 import { PasswordInput } from '../../components/ui/PasswordInput';
 import { OrDivider, SocialButtons, type SocialStrategy } from './SocialButtons';
 import { useAuthDestination } from './clerkAuth';
+import { useRequestCooldown } from './useRequestCooldown';
 
 type Step = 'form' | 'verify';
 
@@ -40,6 +41,7 @@ export function ClerkSignUpForm({ returnPath }: { returnPath: string }) {
   const finished = useRef(false);
   const passwordAccepted = useRef(false);
   const codeRequested = useRef(false);
+  const codeCooldown = useRequestCooldown('sign-up-code');
 
   const busy = fetchStatus === 'fetching';
   const status = signUp?.status;
@@ -50,12 +52,13 @@ export function ClerkSignUpForm({ returnPath }: { returnPath: string }) {
   const globalMessage = errors.global?.[0]?.longMessage ?? errors.global?.[0]?.message ?? null;
 
   const sendCode = async () => {
-    if (!signUp || codeRequested.current) return;
+    if (!signUp || codeRequested.current || codeCooldown.blocked) return;
     codeRequested.current = true;
     try {
       const result = await signUp.verifications.sendEmailCode();
       // A refused send leaves the user on the form with Clerk's message.
       if (result.error) return;
+      codeCooldown.start();
       setStep('verify');
     } catch {
       setFailure(FALLBACK.code);
@@ -127,12 +130,15 @@ export function ClerkSignUpForm({ returnPath }: { returnPath: string }) {
   };
 
   const resendCode = async () => {
-    if (!signUp || busy) return;
+    if (!signUp || busy || codeCooldown.blocked) return;
     setFailure(null);
     setNotice(null);
     try {
       const result = await signUp.verifications.sendEmailCode();
-      if (!result.error) setNotice('A new code is on its way.');
+      if (!result.error) {
+        codeCooldown.start();
+        setNotice('A new code is on its way.');
+      }
     } catch {
       setFailure(FALLBACK.code);
     }
@@ -191,11 +197,11 @@ export function ClerkSignUpForm({ returnPath }: { returnPath: string }) {
         <div className="text-center text-[14px] text-muted">
           <button
             type="button"
-            disabled={busy}
+            disabled={busy || codeCooldown.blocked}
             onClick={() => void resendCode()}
             className="rounded-full font-medium transition-colors hover:text-rose disabled:cursor-not-allowed disabled:opacity-60"
           >
-            Send a new code
+            {codeCooldown.blocked ? `Send a new code in ${codeCooldown.remaining}s` : 'Send a new code'}
           </button>
         </div>
       </form>
