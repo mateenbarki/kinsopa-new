@@ -38,7 +38,7 @@ export function Faq() {
 function Item({ question, children }: { question: string; children: ReactNode }) {
   return (
     <details className="group">
-      <summary className="flex cursor-pointer list-none items-center justify-between gap-4 py-5 text-[18px] font-bold text-ink [&::-webkit-details-marker]:hidden">
+      <summary className="flex cursor-pointer list-none items-center justify-between gap-4 py-5 text-[18px] font-bold text-ink transition-colors hover:text-rose [&::-webkit-details-marker]:hidden">
         {question}
         <Plus className="size-5 shrink-0 text-rose transition-transform group-open:rotate-45" aria-hidden="true" />
       </summary>

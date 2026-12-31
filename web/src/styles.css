@@ -161,6 +161,35 @@
     touch-action: manipulation;
   }
 
+  /*
+   * One interaction language for everything clickable: a pointer on anything that
+   * can be clicked, a not-allowed cursor on anything that can't, and a pressed
+   * state on controls that aren't the shared button.
+   */
+  a[href],
+  button,
+  summary,
+  [role='button'],
+  [role='menuitem'],
+  [role='tab'],
+  input[type='checkbox'],
+  input[type='radio'] {
+    cursor: pointer;
+  }
+
+  button:disabled,
+  input:disabled,
+  [aria-disabled='true'] {
+    cursor: not-allowed;
+  }
+
+  a[href]:active,
+  summary:active,
+  [role='menuitem']:active,
+  [role='tab']:active {
+    opacity: 0.75;
+  }
+
   /* Controls outside the shared component still react the moment they're pressed. */
   button:not(:disabled):not(.btn):active {
     transform: scale(0.96);

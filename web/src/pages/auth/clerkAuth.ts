@@ -23,8 +23,3 @@ export function useAuthDestination(returnPath: string) {
     [navigate, returnPath],
   );
 }
-
-/** Clerk's user-facing text, with a fallback when the error carries none. */
-export function authErrorMessage(error: { longMessage?: string; message?: string } | null, fallback: string) {
-  return error?.longMessage ?? error?.message ?? fallback;
-}

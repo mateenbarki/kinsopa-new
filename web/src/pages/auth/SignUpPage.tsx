@@ -32,11 +32,11 @@ export function SignUpPage() {
             {/* Clerk's own footer carries this notice; we print it ourselves. */}
             <p className="text-[13px] leading-6">
               By continuing you agree to our{' '}
-              <Link to="/terms" className="underline">
+              <Link to="/terms" className="underline transition-colors hover:text-rose">
                 terms
               </Link>{' '}
               and{' '}
-              <Link to="/privacy" className="underline">
+              <Link to="/privacy" className="underline transition-colors hover:text-rose">
                 privacy policy
               </Link>
               .
