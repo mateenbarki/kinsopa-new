@@ -53,15 +53,16 @@ pnpm --filter @kinsopa/web run deploy   # typecheck, vite build, prerender route
 Attach `kinsopa.com` as a custom domain of the `kinsopa-web` Worker.
 
 `pnpm --filter @kinsopa/web build` runs `scripts/prerender-meta.mjs` after `vite build`. It writes
-`dist/faq/index.html`, `dist/pricing/index.html` and one copy per public route with that page's
+`dist/pricing/index.html`, `dist/terms/index.html` and one copy per public route with that page's
 title, description, canonical and social tags already in the HTML, because link previews and
 crawlers read the served HTML before any JavaScript runs. The tags come from
 `web/src/lib/seo-pages.json`, the same file the app uses at runtime: add a public page there, in
 `web/public/sitemap.xml` and in the router, or its shared link will show the homepage metadata.
 
 `web/wrangler.jsonc` sets `not_found_handling: single-page-application` and
-`html_handling: auto-trailing-slash`, so a direct visit to any app route (`/faq`, `/pricing`,
-`/app/home`) is served the right HTML instead of a 404.
+`html_handling: auto-trailing-slash`, so a direct visit to any app route (`/pricing`, `/terms`,
+`/app/home`) is served the right HTML instead of a 404. The FAQ is a section of the landing page,
+not its own route.
 
 ### Canonical domain
 

@@ -7,14 +7,18 @@ import { useAuthState } from '../../lib/auth';
 import { signUpPath } from '../../lib/planLinks';
 import { PRODUCT_ITEMS, ProductMenu } from './ProductMenu';
 
+/**
+ * FAQ is the section on the landing page, reached through router state so the
+ * address stays "/" instead of ending in a hash.
+ */
 const NAV = [
   { to: '/pricing', label: 'Pricing' },
-  { to: '/faq', label: 'FAQ' },
+  { to: '/', section: 'faq', label: 'FAQ' },
 ];
 
 const FOOTER_LINKS = [
   { to: '/pricing', label: 'Pricing' },
-  { to: '/faq', label: 'FAQ' },
+  { to: '/', section: 'faq', label: 'FAQ' },
   { to: '/terms', label: 'Terms' },
   { to: '/privacy', label: 'Privacy' },
   { to: '/data-deletion', label: 'Data deletion' },
@@ -27,18 +31,22 @@ export function MarketingLayout() {
   const scrolledSection = (state as { scrollTo?: string } | null)?.scrollTo;
   useEffect(() => setMenuOpen(false), [pathname, scrolledSection]);
 
-  const isActive = (to: string) => pathname === to;
+  const isActive = (to: string, section?: string) =>
+    pathname === to && (section ? scrolledSection === section : true);
 
-  const pill = (to: string, label: string) => (
+  const pill = (item: { to: string; label: string; section?: string }) => (
     <Link
-      key={to}
-      to={to}
-      aria-current={isActive(to) ? 'page' : undefined}
+      key={item.label}
+      to={item.to}
+      state={item.section ? { scrollTo: item.section } : undefined}
+      aria-current={isActive(item.to, item.section) ? 'page' : undefined}
       className={`rounded-full px-3.5 py-2 text-[15px] font-medium transition-colors ${
-        isActive(to) ? 'bg-accent-soft text-rose' : 'text-muted hover:bg-soft hover:text-ink'
+        isActive(item.to, item.section)
+          ? 'bg-accent-soft text-rose'
+          : 'text-muted hover:bg-soft hover:text-ink'
       }`}
     >
-      {label}
+      {item.label}
     </Link>
   );
 
@@ -53,7 +61,7 @@ export function MarketingLayout() {
                 pathname === '/' && PRODUCT_ITEMS.some((item) => item.section === scrolledSection)
               }
             />
-            {NAV.map((item) => pill(item.to, item.label))}
+            {NAV.map((item) => pill(item))}
           </nav>
           <div className="flex items-center gap-2">
             {isSignedIn ? (
@@ -109,11 +117,12 @@ export function MarketingLayout() {
               <div className="my-2 border-t border-line" />
               {NAV.map((item) => (
                 <Link
-                  key={item.to}
+                  key={item.label}
                   to={item.to}
+                  state={item.section ? { scrollTo: item.section } : undefined}
                   onClick={() => setMenuOpen(false)}
                   className={`block rounded-[14px] px-3 py-2.5 text-[15px] font-semibold ${
-                    isActive(item.to) ? 'bg-accent-soft text-rose' : 'text-ink hover:bg-soft'
+                    isActive(item.to, item.section) ? 'bg-accent-soft text-rose' : 'text-ink hover:bg-soft'
                   }`}
                 >
                   {item.label}
@@ -148,7 +157,12 @@ export function MarketingLayout() {
           </div>
           <nav aria-label="Footer" className="flex flex-wrap gap-x-7 gap-y-3 text-[15px] text-muted">
             {FOOTER_LINKS.map((item) => (
-              <Link key={item.to} to={item.to} className="rounded-full transition-colors hover:text-rose">
+              <Link
+                key={item.label}
+                to={item.to}
+                state={item.section ? { scrollTo: item.section } : undefined}
+                className="rounded-full transition-colors hover:text-rose"
+              >
                 {item.label}
               </Link>
             ))}

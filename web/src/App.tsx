@@ -5,7 +5,6 @@ import { AppShell } from './components/layout/AppShell';
 import { RequireAuth } from './components/RequireAuth';
 import { LandingPage } from './pages/marketing/LandingPage';
 import { PricingPage } from './pages/marketing/PricingPage';
-import { FaqPage } from './pages/marketing/FaqPage';
 import { PrivacyPage } from './pages/legal/PrivacyPage';
 import { TermsPage } from './pages/legal/TermsPage';
 import { DataDeletionPage } from './pages/legal/DataDeletionPage';
@@ -31,26 +30,25 @@ import { UsageSettings } from './pages/app/settings/UsageSettings';
 import { DangerSettings } from './pages/app/settings/DangerSettings';
 
 export function App() {
-  const { pathname, hash, state } = useLocation();
+  const { pathname, hash, state, key } = useLocation();
   usePageMetadata();
 
-  // Sections on the homepage are reached with router state, so the address stays a
-  // clean path (/pricing, /faq) instead of a hash URL. A hash in a link someone
-  // already shared still works.
+  // Sections on the homepage (the product ones and the FAQ) are reached with
+  // router state, so the address stays a clean path instead of a hash URL. The
+  // location key makes clicking the same link again scroll back to it.
   const section = (state as { scrollTo?: string } | null)?.scrollTo;
   useEffect(() => {
     const id = section ?? (hash ? hash.slice(1) : null);
     const target = id ? document.getElementById(id) : null;
     if (target) target.scrollIntoView();
     else window.scrollTo(0, 0);
-  }, [pathname, hash, section]);
+  }, [pathname, hash, section, key]);
 
   return (
     <Routes>
       <Route element={<MarketingLayout />}>
         <Route index element={<LandingPage />} />
         <Route path="pricing" element={<PricingPage />} />
-        <Route path="faq" element={<FaqPage />} />
         <Route path="privacy" element={<PrivacyPage />} />
         <Route path="terms" element={<TermsPage />} />
         <Route path="data-deletion" element={<DataDeletionPage />} />

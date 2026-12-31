@@ -15,11 +15,6 @@
       "description": "Creator and Agency plans, both with every platform and unlimited posts. Pick a plan and cancel any time.",
       "robots": "index,follow,max-image-preview:large"
     },
-    "/faq": {
-      "title": "Questions and answers — Kinsopa",
-      "description": "Which platforms Kinsopa posts to, how your media is handled, whether we need your social passwords, and how to cancel.",
-      "robots": "index,follow,max-image-preview:large"
-    },
     "/terms": {
       "title": "Terms of Service — Kinsopa",
       "description": "The terms that apply when you use Kinsopa to write, schedule and publish posts.",
