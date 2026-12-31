@@ -62,6 +62,18 @@
     background-color: #f5c3a8;
     color: var(--color-ink);
   }
+
+  /*
+   * Chrome paints autofilled fields pale blue over our own surface, which read
+   * as a glitch on the auth forms. Keep the field's own colour instead.
+   */
+  input:-webkit-autofill,
+  input:-webkit-autofill:hover,
+  input:-webkit-autofill:focus {
+    -webkit-box-shadow: 0 0 0 1000px var(--color-surface) inset;
+    -webkit-text-fill-color: var(--color-ink);
+    caret-color: var(--color-ink);
+  }
 }
 
 @layer utilities {
