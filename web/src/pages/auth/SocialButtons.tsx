@@ -1,9 +1,8 @@
-/** The two social sign-in methods enabled on the Clerk instance. */
-export type SocialStrategy = 'oauth_google' | 'oauth_apple';
+/** The social sign-in method enabled on the Clerk instance. */
+export type SocialStrategy = 'oauth_google';
 
 const PROVIDERS: { strategy: SocialStrategy; label: string }[] = [
   { strategy: 'oauth_google', label: 'Continue with Google' },
-  { strategy: 'oauth_apple', label: 'Continue with Apple' },
 ];
 
 function GoogleMark() {
@@ -26,17 +25,8 @@ function GoogleMark() {
   );
 }
 
-function AppleMark() {
-  return (
-    <svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor" aria-hidden="true">
-      <path d="M16.36 12.78c.02 2.5 2.2 3.33 2.22 3.34-.02.06-.35 1.2-1.15 2.37-.69 1.02-1.41 2.03-2.55 2.05-1.11.02-1.47-.66-2.74-.66-1.27 0-1.67.64-2.72.68-1.1.04-1.93-1.1-2.63-2.11-1.44-2.08-2.54-5.88-1.06-8.45.73-1.28 2.05-2.09 3.48-2.11 1.08-.02 2.09.72 2.75.72.65 0 1.88-.89 3.17-.76.54.02 2.06.22 3.03 1.64-.08.05-1.81 1.06-1.8 3.29M14.4 4.9c.58-.7.97-1.67.86-2.64-.84.03-1.85.56-2.45 1.26-.54.62-1 1.61-.88 2.56.93.07 1.89-.47 2.47-1.18" />
-    </svg>
-  );
-}
-
 const MARKS: Record<SocialStrategy, () => React.JSX.Element> = {
   oauth_google: GoogleMark,
-  oauth_apple: AppleMark,
 };
 
 /** Full-width light grey buttons, one per enabled provider. */

@@ -8,6 +8,10 @@ import { useCheckout } from '../lib/billing';
 import { errorMessage } from '../lib/errors';
 import { useWorkspaceState } from '../lib/workspace';
 
+/** The landing header's "Login" pill, shared so both controls react the same way. */
+const HEADER_CONTROL =
+  'whitespace-nowrap rounded-full border border-line bg-white px-4 py-2 text-[15px] font-medium text-ink transition-colors hover:bg-[#E8E8E8]';
+
 /** Step between sign-up and the app: pick a plan and pay. */
 export function ChoosePlanPage() {
   const { me } = useWorkspaceState();
@@ -25,10 +29,13 @@ export function ChoosePlanPage() {
   return (
     <div className="min-h-screen px-5 pb-16">
       <header className="mx-auto flex h-16 max-w-3xl items-center justify-between">
-        <Logo />
+        {/* A brand mark here: it reacts like a control but goes nowhere. */}
+        <Logo interactive />
         <div className="flex items-center gap-4 text-sm font-semibold text-ink">
-          <Link to="/app/settings/billing">Settings</Link>
-          <button type="button" onClick={() => void signOut().then(() => navigate('/'))}>
+          <Link to="/app/settings/billing" className={HEADER_CONTROL}>
+            Settings
+          </Link>
+          <button type="button" onClick={() => void signOut().then(() => navigate('/'))} className={HEADER_CONTROL}>
             Sign out
           </button>
         </div>

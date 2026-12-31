@@ -1,16 +1,24 @@
 import { Link } from 'react-router-dom';
 import { LOGO_PATH, LOGO_VIEWBOX } from './brand/logoPath';
 
-/** The mark takes the text colour: black on light surfaces, white on dark. */
+/**
+ * The mark takes the text colour: black on light surfaces, white on dark.
+ *
+ * `to` makes it a link home. `interactive` makes a mark that is not a link still
+ * behave like a control — pointer, hover, press and keyboard focus — without
+ * going anywhere; nothing else is clickable, so it stays plain text.
+ */
 export function Logo({
   to,
   size = 28,
   tone = 'dark',
+  interactive = false,
   className = '',
 }: {
   to?: string;
   size?: number;
   tone?: 'dark' | 'light';
+  interactive?: boolean;
   className?: string;
 }) {
   const content = (
@@ -24,10 +32,27 @@ export function Logo({
 
   if (to) {
     return (
-      <Link to={to} className={`inline-flex rounded-control ${className}`} aria-label="Kinsopa home">
+      <Link
+        to={to}
+        className={`btn inline-flex rounded-control transition-opacity hover:opacity-80 ${className}`}
+        aria-label="Kinsopa home"
+      >
         {content}
       </Link>
     );
   }
+
+  if (interactive) {
+    return (
+      <button
+        type="button"
+        aria-label="Kinsopa"
+        className={`btn inline-flex rounded-control px-1 hover:bg-soft ${className}`}
+      >
+        {content}
+      </button>
+    );
+  }
+
   return <span className={className}>{content}</span>;
 }

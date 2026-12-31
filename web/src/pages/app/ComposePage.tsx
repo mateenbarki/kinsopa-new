@@ -209,7 +209,7 @@ function PostEditor({
             ) : (
               <span className="text-muted">
                 No accounts connected for this kind of post.{' '}
-                <Link to="/app/connections" className="font-semibold text-rose underline">
+                <Link to="/app/connections" className="font-semibold text-rose underline transition-colors hover:text-rose-hover">
                   Connect one
                 </Link>
               </span>

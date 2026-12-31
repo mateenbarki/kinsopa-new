@@ -256,7 +256,10 @@ export function AppShell() {
         </nav>
 
         <div className="space-y-1 border-t border-line px-3 py-3">
-          <Link to="/app/settings/billing" className="mb-2 block rounded-control bg-soft px-3 py-2 text-xs text-muted">
+          <Link
+            to="/app/settings/billing"
+            className="mb-2 block rounded-control bg-soft px-3 py-2 text-xs text-muted transition-colors hover:bg-canvas hover:text-ink"
+          >
             {planName ? `${planName} plan` : 'No plan yet'}
           </Link>
 
@@ -313,7 +316,7 @@ export function AppShell() {
           <button
             type="button"
             onClick={() => setMoreOpen(true)}
-            className="rounded-control border border-line p-1.5 text-muted"
+            className="rounded-control border border-line p-1.5 text-muted transition-colors hover:bg-soft hover:text-ink"
             aria-label="Open menu"
           >
             <Menu className="size-4" aria-hidden="true" />
@@ -339,7 +342,7 @@ export function AppShell() {
           <button
             type="button"
             onClick={openCreate}
-            className="-mt-5 flex size-12 items-center justify-center rounded-full bg-rose text-white"
+            className="-mt-5 flex size-12 items-center justify-center rounded-full bg-rose text-white transition-colors hover:bg-rose-hover"
             aria-label="Create"
           >
             <Plus className="size-5" aria-hidden="true" />
@@ -349,7 +352,7 @@ export function AppShell() {
         <button
           type="button"
           onClick={() => setMoreOpen(true)}
-          className="flex flex-col items-center justify-center gap-0.5 py-2 text-[11px] text-muted"
+          className="flex flex-col items-center justify-center gap-0.5 py-2 text-[11px] text-muted transition-colors hover:text-ink"
         >
           <CircleUserRound className="size-5" aria-hidden="true" />
           More
@@ -368,14 +371,14 @@ export function AppShell() {
             <Link
               to="/app/settings/profile"
               onClick={() => setMoreOpen(false)}
-              className="flex items-center gap-2.5 rounded-control px-3 py-2 text-[13.5px] text-muted"
+              className="flex items-center gap-2.5 rounded-control px-3 py-2 text-[13.5px] text-muted transition-colors hover:bg-soft hover:text-ink"
             >
               <Settings className="size-4" aria-hidden="true" />
               Settings
             </Link>
             <a
               href="mailto:feedback@kinsopa.com?subject=Kinsopa%20feedback"
-              className="flex items-center gap-2.5 rounded-control px-3 py-2 text-[13.5px] text-muted"
+              className="flex items-center gap-2.5 rounded-control px-3 py-2 text-[13.5px] text-muted transition-colors hover:bg-soft hover:text-ink"
             >
               <MessageSquare className="size-4" aria-hidden="true" />
               Feedback
@@ -383,7 +386,7 @@ export function AppShell() {
             <button
               type="button"
               onClick={() => void signOut().then(() => navigate('/'))}
-              className="flex w-full items-center gap-2.5 rounded-control px-3 py-2 text-left text-[13.5px] text-muted"
+              className="flex w-full items-center gap-2.5 rounded-control px-3 py-2 text-left text-[13.5px] text-muted transition-colors hover:bg-soft hover:text-ink"
             >
               <LogOut className="size-4" aria-hidden="true" />
               Sign out
@@ -401,8 +404,8 @@ function MobileTab({ item }: { item: NavItem }) {
     <NavLink
       to={item.to}
       className={({ isActive }) =>
-        `relative flex flex-col items-center justify-center gap-0.5 py-2 text-[11px] ${
-          isActive ? 'font-semibold text-deep-pink' : 'text-muted'
+        `relative flex flex-col items-center justify-center gap-0.5 py-2 text-[11px] transition-colors ${
+          isActive ? 'font-semibold text-deep-pink' : 'text-muted hover:text-ink'
         }`
       }
     >

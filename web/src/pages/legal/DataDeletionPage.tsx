@@ -36,7 +36,7 @@ export function DataDeletionPage() {
         <p>
           <Link
             to={isSignedIn ? '/app/settings/danger' : '/sign-in'}
-            className="font-medium text-deep-pink underline"
+            className="font-medium text-deep-pink underline transition-colors hover:text-rose-hover"
           >
             {isSignedIn ? 'Go to account deletion →' : 'Sign in to delete your data →'}
           </Link>
@@ -62,7 +62,7 @@ export function DataDeletionPage() {
       <LegalSection title="Ask us to delete data for you">
         <p>
           Email{' '}
-          <a className="text-deep-pink underline" href="mailto:privacy@kinsopa.com">
+          <a className="text-deep-pink underline transition-colors hover:text-rose-hover" href="mailto:privacy@kinsopa.com">
             privacy@kinsopa.com
           </a>{' '}
           from the address on your account, with the subject “Delete my data”. We verify the request and
@@ -82,7 +82,7 @@ export function DataDeletionPage() {
 
       <LegalSection title="Contact">
         <p>
-          <a className="text-deep-pink underline" href="mailto:privacy@kinsopa.com">
+          <a className="text-deep-pink underline transition-colors hover:text-rose-hover" href="mailto:privacy@kinsopa.com">
             privacy@kinsopa.com
           </a>
         </p>

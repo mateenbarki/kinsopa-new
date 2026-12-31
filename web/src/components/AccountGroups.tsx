@@ -79,7 +79,10 @@ export function AccountGroups({
             <fieldset className="flex flex-wrap gap-3">
               <legend className="sr-only">Accounts in the group</legend>
               {accounts.map((account) => (
-                <label key={account.id} className="flex items-center gap-1.5">
+                <label
+                  key={account.id}
+                  className="flex cursor-pointer items-center gap-1.5 rounded-control px-1.5 py-0.5 transition-colors hover:bg-soft"
+                >
                   <input
                     type="checkbox"
                     checked={selected.includes(account.id)}

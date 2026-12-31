@@ -3,16 +3,31 @@ import { useSignIn } from '@clerk/react';
 import { Button } from '../../components/ui/Button';
 import { TextInput } from '../../components/ui/Field';
 import { OrDivider, SocialButtons, type SocialStrategy } from './SocialButtons';
-import { authErrorMessage, useAuthDestination } from './clerkAuth';
+import { useAuthDestination } from './clerkAuth';
 
 type Step = 'credentials' | 'second-factor' | 'reset-email' | 'reset-code' | 'reset-password';
+
+const PASSWORD_RULE = 'Use at least 15 characters.';
+
+const FALLBACK = {
+  credentials: 'We could not sign you in. Please try again.',
+  code: 'We could not check that code. Please try again.',
+  reset: 'We could not start the reset. Please try again.',
+  resetCode: 'We could not send the reset code. Please try again.',
+  password: 'We could not save that password. Please try again.',
+  social: 'That sign-in method is not available.',
+  finalize: 'We could not finish signing you in.',
+} as const;
 
 /**
  * Our own sign-in form, driven by Clerk's sign-in API. No prebuilt component is
  * rendered, so the fields are the app's fields and the layout is ours.
+ *
+ * Clerk's own `errors` carry the message for each field, and the step only moves
+ * on when Clerk's status says the previous one succeeded.
  */
 export function ClerkSignInForm({ returnPath }: { returnPath: string }) {
-  const { signIn, fetchStatus } = useSignIn();
+  const { signIn, errors, fetchStatus } = useSignIn();
   const destination = useAuthDestination(returnPath);
 
   const [step, setStep] = useState<Step>('credentials');
@@ -20,7 +35,7 @@ export function ClerkSignInForm({ returnPath }: { returnPath: string }) {
   const [password, setPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [code, setCode] = useState('');
-  const [error, setError] = useState<string | null>(null);
+  const [failure, setFailure] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const finished = useRef(false);
   const preparedFactor = useRef<string | null>(null);
@@ -30,6 +45,10 @@ export function ClerkSignInForm({ returnPath }: { returnPath: string }) {
   const secondFactor = signIn?.supportedSecondFactors?.[0]?.strategy;
   const needsCode = secondFactor === 'email_code' || secondFactor === 'phone_code';
 
+  const fieldMessage = (field: 'identifier' | 'password' | 'code') =>
+    errors.fields[field]?.longMessage ?? errors.fields[field]?.message ?? null;
+  const globalMessage = errors.global?.[0]?.longMessage ?? errors.global?.[0]?.message ?? null;
+
   // The sign-in status decides the step, so a second factor or a reset shows up
   // whatever call moved the attempt on.
   useEffect(() => {
@@ -38,12 +57,18 @@ export function ClerkSignInForm({ returnPath }: { returnPath: string }) {
     if (status === 'complete') {
       if (finished.current) return;
       finished.current = true;
-      void signIn.finalize({ navigate: destination }).then((result) => {
-        if (result.error) {
+      void signIn
+        .finalize({ navigate: destination })
+        .then((result) => {
+          if (result.error) {
+            finished.current = false;
+            setFailure(FALLBACK.finalize);
+          }
+        })
+        .catch(() => {
           finished.current = false;
-          setError(authErrorMessage(result.error, 'We could not finish signing you in.'));
-        }
-      });
+          setFailure(FALLBACK.finalize);
+        });
       return;
     }
 
@@ -66,44 +91,58 @@ export function ClerkSignInForm({ returnPath }: { returnPath: string }) {
 
   const submitCredentials = async (event: FormEvent) => {
     event.preventDefault();
-    if (!signIn) return;
-    setError(null);
+    if (!signIn || busy) return;
+    setFailure(null);
     setNotice(null);
-    const result = await signIn.password({ identifier: email.trim(), password });
-    if (result.error) setError(authErrorMessage(result.error, 'That email and password did not match.'));
+    try {
+      const result = await signIn.password({ identifier: email.trim(), password });
+      // A refusal stays here; Clerk's message shows under the field.
+      if (result.error) return;
+    } catch {
+      setFailure(FALLBACK.credentials);
+    }
   };
 
   const submitCode = async (event: FormEvent) => {
     event.preventDefault();
-    if (!signIn) return;
-    setError(null);
-    const result =
-      secondFactor === 'totp'
-        ? await signIn.mfa.verifyTOTP({ code })
-        : secondFactor === 'backup_code'
-          ? await signIn.mfa.verifyBackupCode({ code })
-          : secondFactor === 'phone_code'
-            ? await signIn.mfa.verifyPhoneCode({ code })
-            : await signIn.mfa.verifyEmailCode({ code });
-    if (result.error) setError(authErrorMessage(result.error, 'That code did not work.'));
+    if (!signIn || busy) return;
+    setFailure(null);
+    try {
+      const result =
+        secondFactor === 'totp'
+          ? await signIn.mfa.verifyTOTP({ code })
+          : secondFactor === 'backup_code'
+            ? await signIn.mfa.verifyBackupCode({ code })
+            : secondFactor === 'phone_code'
+              ? await signIn.mfa.verifyPhoneCode({ code })
+              : await signIn.mfa.verifyEmailCode({ code });
+      if (result.error) return;
+    } catch {
+      setFailure(FALLBACK.code);
+    }
   };
 
   const resendCode = async () => {
-    if (!signIn) return;
-    setError(null);
-    const result = secondFactor === 'phone_code' ? await signIn.mfa.sendPhoneCode() : await signIn.mfa.sendEmailCode();
-    if (result.error) setError(authErrorMessage(result.error, 'We could not send another code.'));
-    else setNotice('A new code is on its way.');
+    if (!signIn || busy) return;
+    setFailure(null);
+    setNotice(null);
+    try {
+      const result =
+        secondFactor === 'phone_code' ? await signIn.mfa.sendPhoneCode() : await signIn.mfa.sendEmailCode();
+      if (!result.error) setNotice('A new code is on its way.');
+    } catch {
+      setFailure(FALLBACK.resetCode);
+    }
   };
 
   const startReset = () => {
-    setError(null);
+    setFailure(null);
     setNotice(null);
     setStep('reset-email');
   };
 
   const backToSignIn = async () => {
-    setError(null);
+    setFailure(null);
     setNotice(null);
     setCode('');
     setStep('credentials');
@@ -112,53 +151,64 @@ export function ClerkSignInForm({ returnPath }: { returnPath: string }) {
 
   const submitResetEmail = async (event: FormEvent) => {
     event.preventDefault();
-    if (!signIn) return;
+    if (!signIn || busy) return;
     const identifier = email.trim();
     if (!identifier) return;
-    setError(null);
-    const created = await signIn.create({ identifier });
-    if (created.error) {
-      setError(authErrorMessage(created.error, 'We could not start the reset.'));
-      return;
+    setFailure(null);
+    try {
+      const created = await signIn.create({ identifier });
+      if (created.error) return;
+      const sent = await signIn.resetPasswordEmailCode.sendCode();
+      if (sent.error) return;
+      setStep('reset-code');
+    } catch {
+      setFailure(FALLBACK.reset);
     }
-    const sent = await signIn.resetPasswordEmailCode.sendCode();
-    if (sent.error) {
-      setError(authErrorMessage(sent.error, 'We could not send the reset code.'));
-      return;
-    }
-    setStep('reset-code');
   };
 
   const submitResetCode = async (event: FormEvent) => {
     event.preventDefault();
-    if (!signIn) return;
-    setError(null);
-    const result = await signIn.resetPasswordEmailCode.verifyCode({ code });
-    if (result.error) setError(authErrorMessage(result.error, 'That code did not work.'));
+    if (!signIn || busy) return;
+    setFailure(null);
+    try {
+      const result = await signIn.resetPasswordEmailCode.verifyCode({ code });
+      if (result.error) return;
+    } catch {
+      setFailure(FALLBACK.code);
+    }
   };
 
   const submitNewPassword = async (event: FormEvent) => {
     event.preventDefault();
-    if (!signIn) return;
-    setError(null);
-    const result = await signIn.resetPasswordEmailCode.submitPassword({ password: newPassword });
-    if (result.error) setError(authErrorMessage(result.error, 'We could not save that password.'));
+    if (!signIn || busy) return;
+    setFailure(null);
+    try {
+      const result = await signIn.resetPasswordEmailCode.submitPassword({ password: newPassword });
+      if (result.error) return;
+    } catch {
+      setFailure(FALLBACK.password);
+    }
   };
 
   const startSocial = async (strategy: SocialStrategy) => {
-    if (!signIn) return;
-    setError(null);
-    const result = await signIn.sso({
-      strategy,
-      redirectUrl: returnPath,
-      redirectCallbackUrl: '/sign-in/sso-callback',
-    });
-    if (result.error) setError(authErrorMessage(result.error, 'That sign-in method is not available.'));
+    if (!signIn || busy) return;
+    setFailure(null);
+    try {
+      const result = await signIn.sso({
+        strategy,
+        redirectUrl: returnPath,
+        redirectCallbackUrl: '/sign-in/sso-callback',
+      });
+      if (result.error) setFailure(FALLBACK.social);
+    } catch {
+      setFailure(FALLBACK.social);
+    }
   };
 
-  const errorText = error ? (
+  const formMessage = globalMessage ?? failure;
+  const formError = formMessage ? (
     <p role="alert" className="text-[13px] leading-5 text-[#a3231f]">
-      {error}
+      {formMessage}
     </p>
   ) : null;
 
@@ -170,7 +220,12 @@ export function ClerkSignInForm({ returnPath }: { returnPath: string }) {
 
   const footerLink = (label: string, onClick: () => void) => (
     <div className="text-center text-[14px] text-muted">
-      <button type="button" onClick={onClick} className="rounded-full font-medium transition-colors hover:text-rose">
+      <button
+        type="button"
+        disabled={busy}
+        onClick={onClick}
+        className="rounded-full font-medium transition-colors hover:text-rose disabled:cursor-not-allowed disabled:opacity-60"
+      >
         {label}
       </button>
     </div>
@@ -194,9 +249,10 @@ export function ClerkSignInForm({ returnPath }: { returnPath: string }) {
           required
           value={code}
           onChange={(event) => setCode(event.target.value)}
+          error={fieldMessage('code')}
           className="h-12"
         />
-        {errorText}
+        {formError}
         {noticeText}
         <Button type="submit" size="auth" loading={busy} className="w-full font-bold">
           Continue
@@ -221,9 +277,10 @@ export function ClerkSignInForm({ returnPath }: { returnPath: string }) {
           required
           value={email}
           onChange={(event) => setEmail(event.target.value)}
+          error={fieldMessage('identifier')}
           className="h-12"
         />
-        {errorText}
+        {formError}
         <Button type="submit" size="auth" loading={busy} className="w-full font-bold">
           Send reset code
         </Button>
@@ -244,9 +301,10 @@ export function ClerkSignInForm({ returnPath }: { returnPath: string }) {
           required
           value={code}
           onChange={(event) => setCode(event.target.value)}
+          error={fieldMessage('code')}
           className="h-12"
         />
-        {errorText}
+        {formError}
         <Button type="submit" size="auth" loading={busy} className="w-full font-bold">
           Continue
         </Button>
@@ -267,9 +325,11 @@ export function ClerkSignInForm({ returnPath }: { returnPath: string }) {
           required
           value={newPassword}
           onChange={(event) => setNewPassword(event.target.value)}
+          hint={PASSWORD_RULE}
+          error={fieldMessage('password')}
           className="h-12"
         />
-        {errorText}
+        {formError}
         <Button type="submit" size="auth" loading={busy} className="w-full font-bold">
           Save password
         </Button>
@@ -289,6 +349,7 @@ export function ClerkSignInForm({ returnPath }: { returnPath: string }) {
           required
           value={email}
           onChange={(event) => setEmail(event.target.value)}
+          error={fieldMessage('identifier')}
           className="h-12"
         />
         <TextInput
@@ -298,9 +359,12 @@ export function ClerkSignInForm({ returnPath }: { returnPath: string }) {
           required
           value={password}
           onChange={(event) => setPassword(event.target.value)}
+          error={fieldMessage('password')}
           className="h-12"
         />
-        {errorText}
+        {/* Clerk's bot protection mounts its challenge here when it needs one. */}
+        <div id="clerk-captcha" />
+        {formError}
         <Button type="submit" size="auth" loading={busy} className="w-full font-bold">
           Continue
         </Button>
