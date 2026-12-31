@@ -1,39 +1,46 @@
 import type { ReactNode } from 'react';
 import { Logo } from '../../components/Logo';
 import { BackHomeLink } from '../../components/layout/BackHomeLink';
+import { AuthModeToggle, type AuthMode } from './AuthModeToggle';
 
 /**
- * The frame shared by sign-in and sign-up. The heading and footer are optional
- * because Clerk draws its own card, heading and links when it is configured;
- * showing ours too would repeat them.
+ * The frame shared by sign-in and sign-up: a white page with the way home in the
+ * corner, then a centred column holding the logo, the toggle and the heading.
+ * Clerk draws the form itself; its own card, heading and footer are hidden in the
+ * appearance settings so they don't repeat ours.
  */
 export function AuthShell({
+  mode,
   title,
   subtitle,
   children,
   footer,
 }: {
-  title?: string;
+  mode?: AuthMode;
+  title: string;
   subtitle?: ReactNode;
   children: ReactNode;
   footer?: ReactNode;
 }) {
   return (
-    <div className="flex min-h-screen flex-col bg-canvas">
-      <header className="mx-auto flex w-full max-w-6xl items-center px-5 py-4">
-        <Logo to="/" />
-      </header>
-      <main className="flex flex-1 items-start justify-center px-5 pb-16 pt-4 sm:pt-6">
-        <div className="w-full max-w-[420px]">
-          <BackHomeLink className="mb-5" />
-          {title ? (
-            <div className="mb-6 text-center">
-              <h1 className="font-heading text-2xl font-semibold tracking-tight text-ink">{title}</h1>
-              {subtitle ? <p className="mt-1.5 text-[13.5px] text-muted">{subtitle}</p> : null}
-            </div>
+    <div className="flex min-h-screen flex-col bg-white">
+      <div className="px-5 pt-6 sm:px-10 sm:pt-8">
+        <BackHomeLink />
+      </div>
+      <main className="flex flex-1 justify-center px-5 pb-16 pt-10 sm:pt-14">
+        <div className="w-full max-w-[576px]">
+          <div className="flex flex-col items-center">
+            <Logo to="/" size={26} />
+            {mode ? <AuthModeToggle mode={mode} className="mt-6" /> : null}
+            <h1 className="mt-7 text-center text-[32px] font-bold leading-[1.1] tracking-[-0.02em] text-ink sm:text-[40px]">
+              {title}
+            </h1>
+            {subtitle ? <p className="mt-3 text-center text-[15px] leading-6 text-muted">{subtitle}</p> : null}
+          </div>
+          <div className="mt-9">{children}</div>
+          {footer ? (
+            <div className="mt-7 space-y-2.5 text-center text-[14px] leading-6 text-muted">{footer}</div>
           ) : null}
-          {children}
-          {footer ? <div className="mt-6 text-center text-[13px] text-muted">{footer}</div> : null}
         </div>
       </main>
     </div>
@@ -43,9 +50,9 @@ export function AuthShell({
 /** Shown while sign-in cannot open. The reason is logged for admins, not shown. */
 export function NotAvailableCard() {
   return (
-    <div className="rounded-card border border-line p-6 text-center text-sm text-muted">
+    <div className="text-center text-[15px] leading-6 text-muted">
       <p>Accounts open soon.</p>
-      <a href="mailto:hello@kinsopa.com" className="mt-4 inline-block font-semibold text-deep-pink underline">
+      <a href="mailto:hello@kinsopa.com" className="mt-2 inline-block font-semibold text-deep-pink hover:underline">
         Contact us
       </a>
     </div>

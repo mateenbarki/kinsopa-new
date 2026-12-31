@@ -46,7 +46,7 @@ export function DemoSignIn({ returnPath }: { returnPath: string }) {
   };
 
   return (
-    <div className="mb-6 rounded-card border border-line bg-white p-5 text-center">
+    <div className="mb-6 rounded-[16px] bg-soft p-5 text-center">
       <p className="text-[11px] font-bold uppercase tracking-[0.08em] text-deep-pink">Demo</p>
       <p className="mt-2 text-[15px] font-semibold text-ink">Look around without an account</p>
       <Button
