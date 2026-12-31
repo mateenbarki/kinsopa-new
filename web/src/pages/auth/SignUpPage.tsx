@@ -13,19 +13,25 @@ export function SignUpPage() {
     return <Navigate to={returnPath} replace />;
   }
 
+  // Clerk's card brings its own heading, "Sign in" link and terms notice, so ours
+  // only appear when Clerk is not configured.
+  const heading = configured
+    ? {}
+    : {
+        title: 'Create your account',
+        subtitle: 'Then pick your plan.',
+        footer: (
+          <>
+            Already have an account?{' '}
+            <Link to="/sign-in" className="font-medium text-deep-pink hover:underline">
+              Sign in
+            </Link>
+          </>
+        ),
+      };
+
   return (
-    <AuthShell
-      title="Create your account"
-      subtitle="Then pick your plan."
-      footer={
-        <>
-          Already have an account?{' '}
-          <Link to="/sign-in" className="font-medium text-deep-pink hover:underline">
-            Sign in
-          </Link>
-        </>
-      }
-    >
+    <AuthShell {...heading}>
       <DemoSignIn returnPath={returnPath} />
 
       {configured ? (
@@ -36,24 +42,27 @@ export function SignUpPage() {
             signInUrl="/sign-in"
             forceRedirectUrl={returnPath}
             appearance={{
-              variables: { colorPrimary: '#B82567', borderRadius: '999px' },
+              variables: { colorPrimary: '#F72D6B', borderRadius: '12px' },
+              elements: { card: { boxShadow: '0 20px 40px rgba(31, 36, 51, 0.06)' } },
             }}
           />
         </div>
       ) : (
-        <NotAvailableCard />
+        <>
+          <NotAvailableCard />
+          <p className="mt-4 text-center text-[12px] leading-5 text-muted">
+            By continuing you agree to our{' '}
+            <Link to="/terms" className="underline">
+              terms
+            </Link>{' '}
+            and{' '}
+            <Link to="/privacy" className="underline">
+              privacy policy
+            </Link>
+            .
+          </p>
+        </>
       )}
-      <p className="mt-4 text-center text-[12px] leading-5 text-muted">
-        By continuing you agree to our{' '}
-        <Link to="/terms" className="underline">
-          terms
-        </Link>{' '}
-        and{' '}
-        <Link to="/privacy" className="underline">
-          privacy policy
-        </Link>
-        .
-      </p>
     </AuthShell>
   );
 }

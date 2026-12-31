@@ -9,7 +9,12 @@ import {
 } from '@kinsopa/shared';
 import { PlatformRow } from '../brand/PlatformRow';
 
-/** The two paid plans. The page decides what each "Choose" button does. */
+/** A yearly plan is charged once a year, so the card shows what that works out to per month. */
+function monthlyEquivalentCents(monthlyCents: number, interval: BillingInterval): number {
+  return interval === 'year' ? Math.floor(yearlyPriceCents(monthlyCents) / 12) : monthlyCents;
+}
+
+/** The two paid plans. The page decides what each plan's button does. */
 export function PricingCards({
   initialInterval = 'month',
   renderAction,
@@ -65,9 +70,14 @@ export function PricingCards({
                 marketing ? 'text-[40px] md:text-[48px]' : 'text-4xl'
               }`}
             >
-              {formatPrice(interval === 'year' ? yearlyPriceCents(plan.priceMonthlyCents) : plan.priceMonthlyCents)}
-              <span className="ml-1 text-sm font-medium tracking-normal text-muted">/{interval}</span>
+              {formatPrice(monthlyEquivalentCents(plan.priceMonthlyCents, interval))}
+              <span className="ml-1 text-sm font-medium tracking-normal text-muted">/month</span>
             </p>
+            {interval === 'year' ? (
+              <p className="mt-1 text-sm text-muted">
+                Billed {formatPrice(yearlyPriceCents(plan.priceMonthlyCents))} a year
+              </p>
+            ) : null}
             <div className="mt-5">{renderAction(plan, interval)}</div>
             <ul className="mt-6 flex-1 space-y-2.5 text-sm text-ink">
               {plan.features.map((feature) => (

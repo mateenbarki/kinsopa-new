@@ -2,10 +2,11 @@ import { useEffect, useState } from 'react';
 import { Link, Outlet, useLocation } from 'react-router-dom';
 import { Menu, X } from 'lucide-react';
 import { Logo } from '../Logo';
-import { MarketingButtonLink } from '../marketing/MarketingButton';
 import { useAuthState } from '../../lib/auth';
-import { signUpPath } from '../../lib/planLinks';
 import { PRODUCT_ITEMS, ProductMenu } from './ProductMenu';
+
+/** The landing-page sections the header highlights while they are on screen. */
+const SECTION_IDS = ['cross-posting', 'scheduling', 'platforms', 'faq'];
 
 /**
  * FAQ is the section on the landing page, reached through router state so the
@@ -25,14 +26,48 @@ const FOOTER_LINKS = [
 ];
 
 export function MarketingLayout() {
-  const { isSignedIn } = useAuthState();
-  const { pathname, state } = useLocation();
+  const { isSignedIn, user } = useAuthState();
+  const { pathname } = useLocation();
   const [menuOpen, setMenuOpen] = useState(false);
-  const scrolledSection = (state as { scrollTo?: string } | null)?.scrollTo;
-  useEffect(() => setMenuOpen(false), [pathname, scrolledSection]);
+  const [activeSection, setActiveSection] = useState<string | null>(null);
+  useEffect(() => setMenuOpen(false), [pathname]);
+
+  // The highlighted nav item follows what is actually on screen, so it clears
+  // again as soon as the reader scrolls away from that section.
+  useEffect(() => {
+    if (pathname !== '/') {
+      setActiveSection(null);
+      return;
+    }
+    let frame = 0;
+    const update = () => {
+      frame = 0;
+      const visible = SECTION_IDS.find((id) => {
+        const element = document.getElementById(id);
+        if (!element) return false;
+        const rect = element.getBoundingClientRect();
+        return rect.top <= window.innerHeight * 0.45 && rect.bottom > 96;
+      });
+      setActiveSection(visible ?? null);
+    };
+    const schedule = () => {
+      if (!frame) frame = requestAnimationFrame(update);
+    };
+    schedule();
+    window.addEventListener('scroll', schedule, { passive: true });
+    window.addEventListener('resize', schedule);
+    return () => {
+      if (frame) cancelAnimationFrame(frame);
+      window.removeEventListener('scroll', schedule);
+      window.removeEventListener('resize', schedule);
+    };
+  }, [pathname]);
+
+  const displayName = user?.name?.trim() || user?.email?.split('@')[0] || 'Account';
+  const firstName = displayName.split(/\s+/)[0] || displayName;
 
   const isActive = (to: string, section?: string) =>
-    pathname === to && (section ? scrolledSection === section : true);
+    pathname === to && (section ? activeSection === section : true);
 
   const pill = (item: { to: string; label: string; section?: string }) => (
     <Link
@@ -56,30 +91,36 @@ export function MarketingLayout() {
         <div className="mx-auto flex h-[72px] w-full max-w-[1200px] items-center justify-between gap-4 px-5 sm:px-6">
           <Logo to="/" size={30} />
           <nav aria-label="Site" className="hidden items-center gap-1 md:flex">
-            <ProductMenu
-              active={
-                pathname === '/' && PRODUCT_ITEMS.some((item) => item.section === scrolledSection)
-              }
-            />
+            <ProductMenu active={PRODUCT_ITEMS.some((item) => item.section === activeSection)} />
             {NAV.map((item) => pill(item))}
           </nav>
           <div className="flex items-center gap-2">
             {isSignedIn ? (
-              <MarketingButtonLink to="/app/home" size="nav">
-                Open app
-              </MarketingButtonLink>
+              <Link
+                to="/app/home"
+                className="inline-flex items-center gap-2 whitespace-nowrap rounded-full border border-line bg-white py-1 pl-1 pr-3.5 transition-colors hover:bg-soft"
+              >
+                {user?.imageUrl ? (
+                  <img src={user.imageUrl} alt="" className="size-7 rounded-full object-cover" />
+                ) : (
+                  <span
+                    aria-hidden="true"
+                    className="grid size-7 place-items-center rounded-full bg-rose text-[12px] font-bold text-white"
+                  >
+                    {firstName.charAt(0).toUpperCase()}
+                  </span>
+                )}
+                <span className="text-[12px] font-semibold uppercase tracking-[0.06em] text-ink">
+                  {firstName}
+                </span>
+              </Link>
             ) : (
-              <>
-                <Link
-                  to="/sign-in"
-                  className="hidden whitespace-nowrap rounded-full px-3.5 py-2 text-[15px] font-semibold text-ink transition-colors hover:bg-soft sm:inline-flex"
-                >
-                  Sign in
-                </Link>
-                <MarketingButtonLink to={signUpPath()} size="nav" className="whitespace-nowrap">
-                  Get started
-                </MarketingButtonLink>
-              </>
+              <Link
+                to="/sign-in"
+                className="whitespace-nowrap rounded-full border border-line bg-white px-4 py-2 text-[15px] font-medium text-ink transition-colors hover:bg-soft"
+              >
+                Login
+              </Link>
             )}
             <button
               type="button"
@@ -128,15 +169,6 @@ export function MarketingLayout() {
                   {item.label}
                 </Link>
               ))}
-              {isSignedIn ? null : (
-                <Link
-                  to="/sign-in"
-                  onClick={() => setMenuOpen(false)}
-                  className="block rounded-[14px] px-3 py-2.5 text-[15px] font-semibold text-ink hover:bg-soft"
-                >
-                  Sign in
-                </Link>
-              )}
             </nav>
           </div>
         ) : null}

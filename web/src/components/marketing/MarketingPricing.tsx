@@ -15,10 +15,10 @@ export function MarketingPricing() {
           <MarketingButtonLink
             to={isSignedIn ? chosen : signUpPath(chosen)}
             variant={plan.popular ? 'primary' : 'secondary'}
-            arrow={plan.popular}
+            arrow
             className="w-full"
           >
-            Choose {plan.name}
+            Start 7 day free trial
           </MarketingButtonLink>
         );
       }}

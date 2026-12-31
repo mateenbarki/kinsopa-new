@@ -50,7 +50,7 @@ export function ChoosePlanPage() {
                 )
               }
             >
-              Choose {plan.name}
+              Start 7 day free trial
             </Button>
           )}
         />

@@ -1,4 +1,4 @@
-/** Paid plans only: there is no free plan and no trial. */
+/** Paid plans only: there is no free plan, and every plan starts with a 7 day trial. */
 export const PLAN_KEYS = ['creator', 'agency'] as const;
 
 export type PlanKey = (typeof PLAN_KEYS)[number];
