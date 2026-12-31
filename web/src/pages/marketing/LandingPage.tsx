@@ -33,7 +33,7 @@ export function LandingPage() {
           </p>
           <div className="mt-9">
             <MarketingButtonLink to={startPath} arrow>
-              Get started
+              Try it for free
             </MarketingButtonLink>
           </div>
           <p className="mt-4 text-[15px] text-muted">From {FROM_PRICE} a month. Cancel anytime.</p>
@@ -71,7 +71,7 @@ export function LandingPage() {
           </p>
           <div className="mt-8 flex justify-center">
             <MarketingButtonLink to={startPath} arrow>
-              Get started
+              Try for free
             </MarketingButtonLink>
           </div>
         </div>

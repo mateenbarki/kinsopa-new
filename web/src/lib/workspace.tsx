@@ -4,6 +4,7 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type ReactNode,
 } from 'react';
@@ -35,9 +36,13 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   // a restart — is signed out, rather than leaving the app on an error screen
   // whose "try again" can never succeed.
   const unauthorized = error instanceof ApiClientError && error.status === 401;
+  const signedOutFor = useRef<unknown>(null);
   useEffect(() => {
-    if (unauthorized) void signOut();
-  }, [unauthorized, signOut]);
+    // Once per failed session: signing out on every render would fight Clerk.
+    if (!unauthorized || signedOutFor.current === error) return;
+    signedOutFor.current = error;
+    void signOut();
+  }, [unauthorized, error, signOut]);
   const [selectedId, setSelectedId] = useState<string | null>(() =>
     typeof window === 'undefined' ? null : window.localStorage.getItem(STORAGE_KEY),
   );

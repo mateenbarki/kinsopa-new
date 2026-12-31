@@ -19,13 +19,20 @@ import { apiRequest, type RequestOptions } from './api';
 import { useAuthState } from './auth';
 
 export function useApi() {
-  const { getToken } = useAuthState();
+  const { getToken, isLoaded, isSignedIn } = useAuthState();
   return useCallback(
     async <T,>(path: string, options: RequestOptions = {}): Promise<T> => {
-      const token = await getToken();
+      let token = await getToken();
+      // Clerk can restore the session a moment after it reports a signed-in user,
+      // and a request without the token comes back 401. One short retry keeps that
+      // race from signing anyone out.
+      if (!token && isLoaded && isSignedIn) {
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        token = await getToken();
+      }
       return apiRequest<T>(path, { ...options, token });
     },
-    [getToken],
+    [getToken, isLoaded, isSignedIn],
   );
 }
 

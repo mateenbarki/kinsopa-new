@@ -23,8 +23,12 @@ export async function verifySessionToken(token: string): Promise<string | null> 
       ...(allowedOrigins.length > 0 ? { authorizedParties: allowedOrigins } : {}),
     });
     return typeof payload.sub === 'string' && payload.sub.length > 0 ? payload.sub : null;
-  } catch {
-    // An invalid or expired token is simply not signed in. Never log the token.
+  } catch (error) {
+    // An invalid or expired token is simply not signed in. Never log the token,
+    // but do log why it was rejected: an origin missing from WEB_ORIGIN shows up
+    // here as an authorized-party mismatch and is otherwise invisible.
+    const reason = error instanceof Error ? error.message.slice(0, 200) : 'unknown';
+    console.warn(`[auth] session token rejected: ${reason}`);
     return null;
   }
 }

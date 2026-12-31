@@ -5,6 +5,10 @@
   "compatibility_date": "2026-12-30",
   "assets": {
     "directory": "./dist",
+    // Per-route HTML written by scripts/prerender-meta.mjs: /faq is served from
+    // faq/index.html, so its own title, canonical and social tags arrive with the
+    // first byte instead of after the JavaScript runs.
+    "html_handling": "auto-trailing-slash",
     "not_found_handling": "single-page-application"
   }
 }

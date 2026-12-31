@@ -17,6 +17,7 @@ import { CreatePostPage } from './pages/app/CreatePostPage';
 import { OnboardingPage } from './pages/OnboardingPage';
 import { InvitePage } from './pages/InvitePage';
 import { NotFoundPage } from './pages/NotFoundPage';
+import { usePageMetadata } from './lib/seo';
 import { HomePage } from './pages/app/HomePage';
 import { PostsPage } from './pages/app/PostsPage';
 import { ConnectionsPage } from './pages/app/ConnectionsPage';
@@ -29,13 +30,19 @@ import { UsageSettings } from './pages/app/settings/UsageSettings';
 import { DangerSettings } from './pages/app/settings/DangerSettings';
 
 export function App() {
-  const { pathname, hash } = useLocation();
+  const { pathname, hash, state, key } = useLocation();
+  usePageMetadata();
 
+  // Sections on the homepage (the product ones and the FAQ) are reached with
+  // router state, so the address stays a clean path instead of a hash URL. The
+  // location key makes clicking the same link again scroll back to it.
+  const section = (state as { scrollTo?: string } | null)?.scrollTo;
   useEffect(() => {
-    const target = hash ? document.getElementById(hash.slice(1)) : null;
+    const id = section ?? (hash ? hash.slice(1) : null);
+    const target = id ? document.getElementById(id) : null;
     if (target) target.scrollIntoView();
     else window.scrollTo(0, 0);
-  }, [pathname, hash]);
+  }, [pathname, hash, section, key]);
 
   return (
     <Routes>

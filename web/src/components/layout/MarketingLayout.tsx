@@ -2,43 +2,43 @@ import { useEffect, useState } from 'react';
 import { Link, Outlet, useLocation } from 'react-router-dom';
 import { Menu, X } from 'lucide-react';
 import { Logo } from '../Logo';
-import { MarketingButtonLink } from '../marketing/MarketingButton';
 import { useAuthState } from '../../lib/auth';
-import { signUpPath } from '../../lib/planLinks';
 import { PRODUCT_ITEMS, ProductMenu } from './ProductMenu';
 
+/**
+ * FAQ is the section on the landing page, reached through router state so the
+ * address stays "/" instead of ending in a hash.
+ */
 const NAV = [
   { to: '/pricing', label: 'Pricing' },
-  { to: '/#faq', label: 'FAQ' },
+  { to: '/', section: 'faq', label: 'FAQ' },
 ];
 
 const FOOTER_LINKS = [
   { to: '/pricing', label: 'Pricing' },
-  { to: '/#faq', label: 'FAQ' },
+  { to: '/', section: 'faq', label: 'FAQ' },
   { to: '/terms', label: 'Terms' },
   { to: '/privacy', label: 'Privacy' },
   { to: '/data-deletion', label: 'Data deletion' },
 ];
 
 export function MarketingLayout() {
-  const { isSignedIn } = useAuthState();
-  const { pathname, hash } = useLocation();
+  const { isSignedIn, user } = useAuthState();
+  const { pathname } = useLocation();
   const [menuOpen, setMenuOpen] = useState(false);
-  useEffect(() => setMenuOpen(false), [pathname, hash]);
+  useEffect(() => setMenuOpen(false), [pathname]);
 
-  const isActive = (to: string) =>
-    to.startsWith('/#') ? pathname === '/' && hash === to.slice(1) : pathname === to;
+  const displayName = user?.name?.trim() || user?.email?.split('@')[0] || 'Account';
+  const firstName = displayName.split(/\s+/)[0] || displayName;
 
-  const pill = (to: string, label: string) => (
+  const pill = (item: { to: string; label: string; section?: string }) => (
     <Link
-      key={to}
-      to={to}
-      aria-current={isActive(to) ? 'page' : undefined}
-      className={`rounded-full px-3.5 py-2 text-[15px] font-medium transition-colors ${
-        isActive(to) ? 'bg-accent-soft text-rose' : 'text-muted hover:bg-soft hover:text-ink'
-      }`}
+      key={item.label}
+      to={item.to}
+      state={item.section ? { scrollTo: item.section } : undefined}
+      className="rounded-full px-3.5 py-2 text-[15px] font-medium text-muted transition-colors hover:bg-[#E8E8E8] hover:text-ink"
     >
-      {label}
+      {item.label}
     </Link>
   );
 
@@ -48,26 +48,36 @@ export function MarketingLayout() {
         <div className="mx-auto flex h-[72px] w-full max-w-[1200px] items-center justify-between gap-4 px-5 sm:px-6">
           <Logo to="/" size={30} />
           <nav aria-label="Site" className="hidden items-center gap-1 md:flex">
-            <ProductMenu active={PRODUCT_ITEMS.some((item) => isActive(item.to))} />
-            {NAV.map((item) => pill(item.to, item.label))}
+            <ProductMenu />
+            {NAV.map((item) => pill(item))}
           </nav>
           <div className="flex items-center gap-2">
             {isSignedIn ? (
-              <MarketingButtonLink to="/app/home" size="nav">
-                Open app
-              </MarketingButtonLink>
+              <Link
+                to="/app/home"
+                className="inline-flex items-center gap-2 whitespace-nowrap rounded-full border border-line bg-white py-1 pl-1 pr-3.5 transition-colors hover:bg-[#E8E8E8]"
+              >
+                {user?.imageUrl ? (
+                  <img src={user.imageUrl} alt="" className="size-7 rounded-full object-cover" />
+                ) : (
+                  <span
+                    aria-hidden="true"
+                    className="grid size-7 place-items-center rounded-full bg-rose text-[12px] font-bold text-white"
+                  >
+                    {firstName.charAt(0).toUpperCase()}
+                  </span>
+                )}
+                <span className="text-[12px] font-semibold uppercase tracking-[0.06em] text-ink">
+                  {firstName}
+                </span>
+              </Link>
             ) : (
-              <>
-                <Link
-                  to="/sign-in"
-                  className="hidden whitespace-nowrap rounded-full px-3.5 py-2 text-[15px] font-semibold text-ink transition-colors hover:bg-soft sm:inline-flex"
-                >
-                  Sign in
-                </Link>
-                <MarketingButtonLink to={signUpPath()} size="nav" className="whitespace-nowrap">
-                  Get started
-                </MarketingButtonLink>
-              </>
+              <Link
+                to="/sign-in"
+                className="whitespace-nowrap rounded-full border border-line bg-white px-4 py-2 text-[15px] font-medium text-ink transition-colors hover:bg-[#E8E8E8]"
+              >
+                Login
+              </Link>
             )}
             <button
               type="button"
@@ -92,8 +102,9 @@ export function MarketingLayout() {
               </p>
               {PRODUCT_ITEMS.map((item) => (
                 <Link
-                  key={item.to}
-                  to={item.to}
+                  key={item.section}
+                  to="/"
+                  state={{ scrollTo: item.section }}
                   onClick={() => setMenuOpen(false)}
                   className="block rounded-[14px] px-3 py-2.5 hover:bg-soft"
                 >
@@ -104,25 +115,15 @@ export function MarketingLayout() {
               <div className="my-2 border-t border-line" />
               {NAV.map((item) => (
                 <Link
-                  key={item.to}
+                  key={item.label}
                   to={item.to}
+                  state={item.section ? { scrollTo: item.section } : undefined}
                   onClick={() => setMenuOpen(false)}
-                  className={`block rounded-[14px] px-3 py-2.5 text-[15px] font-semibold ${
-                    isActive(item.to) ? 'bg-accent-soft text-rose' : 'text-ink hover:bg-soft'
-                  }`}
+                  className="block rounded-[14px] px-3 py-2.5 text-[15px] font-semibold text-ink hover:bg-[#E8E8E8]"
                 >
                   {item.label}
                 </Link>
               ))}
-              {isSignedIn ? null : (
-                <Link
-                  to="/sign-in"
-                  onClick={() => setMenuOpen(false)}
-                  className="block rounded-[14px] px-3 py-2.5 text-[15px] font-semibold text-ink hover:bg-soft"
-                >
-                  Sign in
-                </Link>
-              )}
             </nav>
           </div>
         ) : null}
@@ -132,7 +133,7 @@ export function MarketingLayout() {
         <Outlet />
       </main>
 
-      <footer className="border-t border-line bg-soft">
+      <footer className="border-t border-line bg-[#E8E8E8]">
         <div className="mx-auto flex w-full max-w-[1200px] flex-col gap-8 px-5 py-12 sm:px-6 md:flex-row md:items-start md:justify-between">
           <div className="max-w-sm">
             <Logo />
@@ -143,7 +144,12 @@ export function MarketingLayout() {
           </div>
           <nav aria-label="Footer" className="flex flex-wrap gap-x-7 gap-y-3 text-[15px] text-muted">
             {FOOTER_LINKS.map((item) => (
-              <Link key={item.to} to={item.to} className="rounded-full transition-colors hover:text-rose">
+              <Link
+                key={item.label}
+                to={item.to}
+                state={item.section ? { scrollTo: item.section } : undefined}
+                className="rounded-full transition-colors hover:text-rose"
+              >
                 {item.label}
               </Link>
             ))}

@@ -39,19 +39,55 @@ In the production image: `node dist/scripts/access.js grant someone@example.com`
 
 Build variables: `VITE_CLERK_PUBLISHABLE_KEY`, `VITE_API_URL=https://api.kinsopa.com`.
 
+`VITE_API_URL` is required in a production build. Without it the app falls back to a relative
+`/api`, which the Worker answers with `index.html` (the single-page-application fallback), so the
+app would receive HTML where it expects JSON. The API client now reports that as an error instead
+of loading forever, but the build variable is still what makes the app work.
+
 ```sh
 pnpm install --frozen-lockfile
 pnpm --filter @kinsopa/shared build
-pnpm --filter @kinsopa/web run deploy   # vite build, then wrangler deploy
+pnpm --filter @kinsopa/web run deploy   # typecheck, vite build, prerender route heads, wrangler deploy
 ```
 
 Attach `kinsopa.com` as a custom domain of the `kinsopa-web` Worker.
 
+`pnpm --filter @kinsopa/web build` runs `scripts/prerender-meta.mjs` after `vite build`. It writes
+`dist/pricing/index.html`, `dist/terms/index.html` and one copy per public route with that page's
+title, description, canonical and social tags already in the HTML, because link previews and
+crawlers read the served HTML before any JavaScript runs. The tags come from
+`web/src/lib/seo-pages.json`, the same file the app uses at runtime: add a public page there, in
+`web/public/sitemap.xml` and in the router, or its shared link will show the homepage metadata.
+
+`web/wrangler.jsonc` sets `not_found_handling: single-page-application` and
+`html_handling: auto-trailing-slash`, so a direct visit to any app route (`/pricing`, `/terms`,
+`/app/home`) is served the right HTML instead of a 404. The FAQ is a section of the landing page,
+not its own route.
+
+### Canonical domain
+
+`https://kinsopa.com` is the only address that should be indexed. `www.kinsopa.com` and the
+`*.workers.dev` address must permanently redirect to it, at the edge:
+
+1. In Cloudflare, add a Redirect Rule for the zone: requests where `host` equals
+   `www.kinsopa.com` → dynamic redirect to `concat("https://kinsopa.com", http.request.uri.path)`
+   with status 301.
+2. For the Worker, disable the `workers.dev` route (Settings → Domains & Routes) once the custom
+   domain is attached, so the temporary hostname stops serving a second copy of the site.
+3. Canonical links, Open Graph URLs and the sitemap all use `https://kinsopa.com`, so the copies
+   are not duplicates even before the redirects are in place.
+
 ## Clerk
 
 1. Create the application and add `kinsopa.com` as its production domain.
-2. Add a webhook to `https://api.kinsopa.com/v1/webhooks/clerk` for `user.created`,
+2. Add `https://www.kinsopa.com` and any other origin the site is served from (including the
+   `*.workers.dev` preview) as allowed origins while they are in use.
+3. Add a webhook to `https://api.kinsopa.com/v1/webhooks/clerk` for `user.created`,
    `user.updated` and `user.deleted`; put its signing secret in `CLERK_WEBHOOK_SECRET`.
+4. `WEB_ORIGIN` on the API must list every origin the web app is served from, comma separated.
+   It is both the CORS allowlist and Clerk's authorized-parties list, so an origin missing there
+   makes every request come back `401` — the API logs the rejection reason as
+   `[auth] session token rejected: …`.
 
 ## Local development
 

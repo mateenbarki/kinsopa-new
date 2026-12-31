@@ -1,0 +1,34 @@
+{
+  "siteUrl": "https://kinsopa.com",
+  "siteName": "Kinsopa",
+  "defaultDescription": "Post to every platform at once. Write your post, fine-tune it for each network and publish to all your connected accounts together.",
+  "defaultImage": "/og-image.png",
+  "imageAlt": "Kinsopa — post once, show up everywhere",
+  "pages": {
+    "/": {
+      "title": "Kinsopa — Post to every platform at once",
+      "description": "Write your post, fine-tune it for each network and publish to all your connected accounts together. One subscription, every platform.",
+      "robots": "index,follow,max-image-preview:large"
+    },
+    "/pricing": {
+      "title": "Pricing — Kinsopa",
+      "description": "Creator and Agency plans, both with every platform and unlimited posts. Pick a plan and cancel any time.",
+      "robots": "index,follow,max-image-preview:large"
+    },
+    "/terms": {
+      "title": "Terms of Service — Kinsopa",
+      "description": "The terms that apply when you use Kinsopa to write, schedule and publish posts.",
+      "robots": "index,follow"
+    },
+    "/privacy": {
+      "title": "Privacy Policy — Kinsopa",
+      "description": "What Kinsopa stores, why it stores it, and how to have your account and data deleted.",
+      "robots": "index,follow"
+    },
+    "/data-deletion": {
+      "title": "Data deletion — Kinsopa",
+      "description": "How to request deletion of your Kinsopa account, your posts and any connected platform tokens.",
+      "robots": "index,follow"
+    }
+  }
+}
