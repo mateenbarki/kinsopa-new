@@ -5,6 +5,7 @@ import { AppShell } from './components/layout/AppShell';
 import { RequireAuth } from './components/RequireAuth';
 import { LandingPage } from './pages/marketing/LandingPage';
 import { PricingPage } from './pages/marketing/PricingPage';
+import { FaqPage } from './pages/marketing/FaqPage';
 import { PrivacyPage } from './pages/legal/PrivacyPage';
 import { TermsPage } from './pages/legal/TermsPage';
 import { DataDeletionPage } from './pages/legal/DataDeletionPage';
@@ -17,6 +18,7 @@ import { CreatePostPage } from './pages/app/CreatePostPage';
 import { OnboardingPage } from './pages/OnboardingPage';
 import { InvitePage } from './pages/InvitePage';
 import { NotFoundPage } from './pages/NotFoundPage';
+import { usePageMetadata } from './lib/seo';
 import { HomePage } from './pages/app/HomePage';
 import { PostsPage } from './pages/app/PostsPage';
 import { ConnectionsPage } from './pages/app/ConnectionsPage';
@@ -29,19 +31,26 @@ import { UsageSettings } from './pages/app/settings/UsageSettings';
 import { DangerSettings } from './pages/app/settings/DangerSettings';
 
 export function App() {
-  const { pathname, hash } = useLocation();
+  const { pathname, hash, state } = useLocation();
+  usePageMetadata();
 
+  // Sections on the homepage are reached with router state, so the address stays a
+  // clean path (/pricing, /faq) instead of a hash URL. A hash in a link someone
+  // already shared still works.
+  const section = (state as { scrollTo?: string } | null)?.scrollTo;
   useEffect(() => {
-    const target = hash ? document.getElementById(hash.slice(1)) : null;
+    const id = section ?? (hash ? hash.slice(1) : null);
+    const target = id ? document.getElementById(id) : null;
     if (target) target.scrollIntoView();
     else window.scrollTo(0, 0);
-  }, [pathname, hash]);
+  }, [pathname, hash, section]);
 
   return (
     <Routes>
       <Route element={<MarketingLayout />}>
         <Route index element={<LandingPage />} />
         <Route path="pricing" element={<PricingPage />} />
+        <Route path="faq" element={<FaqPage />} />
         <Route path="privacy" element={<PrivacyPage />} />
         <Route path="terms" element={<TermsPage />} />
         <Route path="data-deletion" element={<DataDeletionPage />} />

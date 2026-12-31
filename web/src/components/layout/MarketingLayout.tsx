@@ -9,12 +9,12 @@ import { PRODUCT_ITEMS, ProductMenu } from './ProductMenu';
 
 const NAV = [
   { to: '/pricing', label: 'Pricing' },
-  { to: '/#faq', label: 'FAQ' },
+  { to: '/faq', label: 'FAQ' },
 ];
 
 const FOOTER_LINKS = [
   { to: '/pricing', label: 'Pricing' },
-  { to: '/#faq', label: 'FAQ' },
+  { to: '/faq', label: 'FAQ' },
   { to: '/terms', label: 'Terms' },
   { to: '/privacy', label: 'Privacy' },
   { to: '/data-deletion', label: 'Data deletion' },
@@ -22,12 +22,12 @@ const FOOTER_LINKS = [
 
 export function MarketingLayout() {
   const { isSignedIn } = useAuthState();
-  const { pathname, hash } = useLocation();
+  const { pathname, state } = useLocation();
   const [menuOpen, setMenuOpen] = useState(false);
-  useEffect(() => setMenuOpen(false), [pathname, hash]);
+  const scrolledSection = (state as { scrollTo?: string } | null)?.scrollTo;
+  useEffect(() => setMenuOpen(false), [pathname, scrolledSection]);
 
-  const isActive = (to: string) =>
-    to.startsWith('/#') ? pathname === '/' && hash === to.slice(1) : pathname === to;
+  const isActive = (to: string) => pathname === to;
 
   const pill = (to: string, label: string) => (
     <Link
@@ -48,7 +48,11 @@ export function MarketingLayout() {
         <div className="mx-auto flex h-[72px] w-full max-w-[1200px] items-center justify-between gap-4 px-5 sm:px-6">
           <Logo to="/" size={30} />
           <nav aria-label="Site" className="hidden items-center gap-1 md:flex">
-            <ProductMenu active={PRODUCT_ITEMS.some((item) => isActive(item.to))} />
+            <ProductMenu
+              active={
+                pathname === '/' && PRODUCT_ITEMS.some((item) => item.section === scrolledSection)
+              }
+            />
             {NAV.map((item) => pill(item.to, item.label))}
           </nav>
           <div className="flex items-center gap-2">
@@ -92,8 +96,9 @@ export function MarketingLayout() {
               </p>
               {PRODUCT_ITEMS.map((item) => (
                 <Link
-                  key={item.to}
-                  to={item.to}
+                  key={item.section}
+                  to="/"
+                  state={{ scrollTo: item.section }}
                   onClick={() => setMenuOpen(false)}
                   className="block rounded-[14px] px-3 py-2.5 hover:bg-soft"
                 >

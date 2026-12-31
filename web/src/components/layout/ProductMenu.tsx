@@ -2,20 +2,23 @@ import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { ChevronDown } from 'lucide-react';
 
-/** The three homepage sections the Product menu opens. */
+/**
+ * The three homepage sections the Product menu opens. They are reached through
+ * router state (`scrollTo`) rather than `/#section`, so the address stays "/".
+ */
 export const PRODUCT_ITEMS = [
   {
-    to: '/#cross-posting',
+    section: 'cross-posting',
     title: 'Cross-posting',
     description: 'Write once, then publish everywhere.',
   },
   {
-    to: '/#scheduling',
+    section: 'scheduling',
     title: 'Scheduling',
     description: 'Plan the week ahead of time.',
   },
   {
-    to: '/#platforms',
+    section: 'platforms',
     title: 'Platforms',
     description: 'Every network Kinsopa posts to.',
   },
@@ -120,11 +123,12 @@ export function ProductMenu({ active }: { active: boolean }) {
         >
           {PRODUCT_ITEMS.map((item, index) => (
             <Link
-              key={item.to}
+              key={item.section}
               ref={(node) => {
                 itemRefs.current[index] = node;
               }}
-              to={item.to}
+              to="/"
+              state={{ scrollTo: item.section }}
               role="menuitem"
               onClick={() => close()}
               className={ITEM_CLASS}

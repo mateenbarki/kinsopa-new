@@ -88,6 +88,8 @@ export const Button = forwardRef<HTMLButtonElement, ButtonProps>(function Button
 
 interface ButtonLinkProps {
   to: string;
+  /** Router state, e.g. the homepage section a link should scroll to. */
+  state?: { scrollTo?: string };
   variant?: ButtonVariant;
   size?: ButtonSize;
   className?: string;
@@ -99,6 +101,7 @@ interface ButtonLinkProps {
 
 export function ButtonLink({
   to,
+  state,
   variant = 'primary',
   size = 'md',
   className = '',
@@ -112,6 +115,7 @@ export function ButtonLink({
   return (
     <Link
       to={to}
+      state={state}
       className={`${BASE} ${VARIANTS[variant]} ${SIZES[size]} ${className}`}
       {...press.handlers}
       data-pressed={press.pressed ? 'true' : undefined}

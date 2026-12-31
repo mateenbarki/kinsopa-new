@@ -11,6 +11,7 @@ const MARKETING = 'font-bold';
 
 interface MarketingButtonLinkProps {
   to: string;
+  state?: { scrollTo?: string };
   variant?: Variant;
   size?: Size;
   arrow?: boolean;
@@ -20,6 +21,7 @@ interface MarketingButtonLinkProps {
 
 export function MarketingButtonLink({
   to,
+  state,
   variant = 'primary',
   size = 'md',
   arrow = false,
@@ -29,6 +31,7 @@ export function MarketingButtonLink({
   return (
     <ButtonLink
       to={to}
+      state={state}
       variant={variant}
       size={SIZES[size]}
       arrow={arrow}

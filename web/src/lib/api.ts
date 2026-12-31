@@ -30,12 +30,28 @@ export interface RequestOptions {
   body?: unknown;
   token?: string | null;
   signal?: AbortSignal;
+  timeoutMs?: number;
 }
+
+/**
+ * A request that never answers must not leave a screen loading forever, so every
+ * call gives up after this long and reports a failure the UI can show.
+ */
+const DEFAULT_TIMEOUT_MS = 20_000;
 
 export async function apiRequest<T>(path: string, options: RequestOptions = {}): Promise<T> {
   const headers: Record<string, string> = { accept: 'application/json' };
   if (options.body !== undefined) headers['content-type'] = 'application/json';
   if (options.token) headers.authorization = `Bearer ${options.token}`;
+
+  const controller = new AbortController();
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, options.timeoutMs ?? DEFAULT_TIMEOUT_MS);
+  const forwardAbort = () => controller.abort();
+  options.signal?.addEventListener('abort', forwardAbort);
 
   let response: Response;
   try {
@@ -43,22 +59,44 @@ export async function apiRequest<T>(path: string, options: RequestOptions = {}):
       method: options.method ?? 'GET',
       headers,
       credentials: 'omit',
+      signal: controller.signal,
       ...(options.body !== undefined ? { body: JSON.stringify(options.body) } : {}),
-      ...(options.signal ? { signal: options.signal } : {}),
     });
   } catch (error) {
+    if (timedOut) {
+      throw new ApiClientError(
+        0,
+        'timeout',
+        'Kinsopa took too long to answer. Check your connection and try again.',
+      );
+    }
     if (error instanceof DOMException && error.name === 'AbortError') throw error;
     throw new ApiClientError(
       0,
       'network_error',
       'We couldn’t connect. Check your connection and try again.',
     );
+  } finally {
+    clearTimeout(timer);
+    options.signal?.removeEventListener('abort', forwardAbort);
   }
 
   if (response.status === 204) return undefined as T;
 
   const text = await response.text();
   const payload = text ? safeJson(text) : null;
+
+  // A static host answers unknown paths with its own index.html, so a wrong API
+  // base URL arrives as a successful HTML page. Reading that as JSON is what left
+  // the app waiting forever on data that was never going to arrive.
+  const contentType = response.headers.get('content-type') ?? '';
+  if (!contentType.includes('json')) {
+    throw new ApiClientError(
+      0,
+      'invalid_response',
+      'Kinsopa couldn’t reach its API. Refresh the page, and if it keeps happening please email hello@kinsopa.com.',
+    );
+  }
 
   if (!response.ok) {
     const error = payload as

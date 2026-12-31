@@ -1,0 +1,14 @@
+User-agent: *
+Allow: /
+
+# Signed-in app, authentication and checkout are not public pages.
+Disallow: /app
+Disallow: /sign-in
+Disallow: /sign-up
+Disallow: /choose-plan
+Disallow: /onboarding
+Disallow: /billing
+Disallow: /invite
+Disallow: /api
+
+Sitemap: https://kinsopa.com/sitemap.xml

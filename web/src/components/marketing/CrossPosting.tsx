@@ -25,7 +25,7 @@ export function CrossPosting() {
             <MarketingButtonLink to={startPath} arrow>
               Start posting
             </MarketingButtonLink>
-            <MarketingButtonLink to="/#platforms" variant="secondary">
+            <MarketingButtonLink to="/" state={{ scrollTo: 'platforms' }} variant="secondary">
               View platforms
             </MarketingButtonLink>
           </div>
