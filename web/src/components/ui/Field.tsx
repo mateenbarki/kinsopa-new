@@ -44,29 +44,41 @@ export function Field({ label, htmlFor, hint, error, required, children }: Field
   );
 }
 
-interface TextInputProps extends InputHTMLAttributes<HTMLInputElement> {
+export interface TextInputProps extends InputHTMLAttributes<HTMLInputElement> {
   label: string;
   hint?: ReactNode;
   error?: string | null;
+  /** Control rendered inside the field, at its right edge (e.g. show/hide). */
+  trailing?: ReactNode;
 }
 
 export const TextInput = forwardRef<HTMLInputElement, TextInputProps>(function TextInput(
-  { label, hint, error, className = '', id, required, ...rest },
+  { label, hint, error, trailing, className = '', id, required, ...rest },
   ref,
 ) {
   const generated = useId();
   const inputId = id ?? generated;
+  const input = (
+    <input
+      ref={ref}
+      id={inputId}
+      required={required}
+      aria-invalid={error ? true : undefined}
+      aria-describedby={error ? `${inputId}-error` : hint ? `${inputId}-hint` : undefined}
+      className={`${CONTROL} ${trailing ? 'pr-11' : ''} ${className}`}
+      {...rest}
+    />
+  );
   return (
     <Field label={label} htmlFor={inputId} hint={hint} error={error} required={required}>
-      <input
-        ref={ref}
-        id={inputId}
-        required={required}
-        aria-invalid={error ? true : undefined}
-        aria-describedby={error ? `${inputId}-error` : hint ? `${inputId}-hint` : undefined}
-        className={`${CONTROL} ${className}`}
-        {...rest}
-      />
+      {trailing ? (
+        <div className="relative">
+          {input}
+          <div className="absolute inset-y-0 right-1 flex items-center">{trailing}</div>
+        </div>
+      ) : (
+        input
+      )}
     </Field>
   );
 });
