@@ -26,7 +26,7 @@ export const PRODUCT_ITEMS = [
 
 const ITEM_CLASS = 'block rounded-[14px] px-3 py-2.5 transition-colors hover:bg-soft focus-visible:bg-soft';
 
-export function ProductMenu({ active }: { active: boolean }) {
+export function ProductMenu() {
   const [open, setOpen] = useState(false);
   const containerRef = useRef<HTMLDivElement>(null);
   const buttonRef = useRef<HTMLButtonElement>(null);
@@ -82,9 +82,7 @@ export function ProductMenu({ active }: { active: boolean }) {
             close(true);
           }
         }}
-        className={`inline-flex items-center gap-1 rounded-full px-3.5 py-2 text-[15px] font-medium transition-colors ${
-          active ? 'bg-accent-soft text-rose' : 'text-muted hover:bg-soft hover:text-ink'
-        }`}
+        className="inline-flex items-center gap-1 rounded-full px-3.5 py-2 text-[15px] font-medium text-muted transition-colors hover:bg-[#E8E8E8] hover:text-ink"
       >
         Product
         <ChevronDown

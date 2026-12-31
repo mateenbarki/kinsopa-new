@@ -71,7 +71,7 @@ export function LandingPage() {
           </p>
           <div className="mt-8 flex justify-center">
             <MarketingButtonLink to={startPath} arrow>
-              Get started
+              Try for free
             </MarketingButtonLink>
           </div>
         </div>
