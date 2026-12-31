@@ -4,7 +4,7 @@ import { ArrowRight, Loader2 } from 'lucide-react';
 import { usePressFeedback } from '../../lib/pressFeedback';
 
 export type ButtonVariant = 'primary' | 'secondary' | 'outline' | 'ghost' | 'inverse' | 'danger';
-export type ButtonSize = 'sm' | 'md' | 'lg' | 'nav' | 'cta';
+export type ButtonSize = 'sm' | 'md' | 'lg' | 'nav' | 'auth' | 'cta';
 
 /**
  * The one button in the product. Hover lifts it and adds a soft shadow, a press
@@ -31,6 +31,7 @@ const SIZES: Record<ButtonSize, string> = {
   md: 'h-10 px-5 text-sm',
   lg: 'h-14 px-10 text-base',
   nav: 'h-11 px-6 text-[15px]',
+  auth: 'h-12 px-6 text-[15px]',
   cta: 'h-[52px] px-8 text-[17px]',
 };
 

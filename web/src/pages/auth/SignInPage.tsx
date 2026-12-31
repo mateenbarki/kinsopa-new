@@ -1,8 +1,8 @@
 import { Link, Navigate, useLocation } from 'react-router-dom';
-import { SignIn } from '@clerk/react';
 import { AuthShell, NotAvailableCard } from './AuthShell';
+import { ClerkSignInForm } from './ClerkSignInForm';
+import { SsoCallback } from './SsoCallback';
 import { DemoSignIn } from './DemoSignIn';
-import { authAppearanceFor } from './clerkAppearance';
 import { useAuthState } from '../../lib/auth';
 import { useReturnPath } from '../../lib/returnPath';
 
@@ -10,6 +10,7 @@ export function SignInPage() {
   const { configured, isSignedIn, isLoaded } = useAuthState();
   const returnPath = useReturnPath('/app/home');
   const { pathname } = useLocation();
+  const isCallback = pathname.startsWith('/sign-in/sso-callback');
 
   if (configured && isLoaded && isSignedIn) {
     return <Navigate to={returnPath} replace />;
@@ -17,10 +18,10 @@ export function SignInPage() {
 
   return (
     <AuthShell
-      mode="sign-in"
-      title="Sign in to Kinsopa"
+      mode={isCallback ? undefined : 'sign-in'}
+      title={isCallback ? 'Finishing sign in' : 'Sign in to Kinsopa'}
       footer={
-        configured ? (
+        configured && !isCallback ? (
           <p>
             Don&apos;t have an account?{' '}
             <Link to="/sign-up" className="font-semibold text-deep-pink hover:underline">
@@ -30,18 +31,13 @@ export function SignInPage() {
         ) : null
       }
     >
-      <DemoSignIn returnPath={returnPath} />
-
-      {configured ? (
-        <SignIn
-          routing="path"
-          path="/sign-in"
-          signUpUrl="/sign-up"
-          fallbackRedirectUrl="/app/home"
-          appearance={authAppearanceFor({ hideHeader: pathname === '/sign-in' })}
-        />
+      {isCallback ? (
+        configured ? <SsoCallback returnPath={returnPath} /> : <NotAvailableCard />
       ) : (
-        <NotAvailableCard />
+        <>
+          <DemoSignIn returnPath={returnPath} />
+          {configured ? <ClerkSignInForm returnPath={returnPath} /> : <NotAvailableCard />}
+        </>
       )}
     </AuthShell>
   );
