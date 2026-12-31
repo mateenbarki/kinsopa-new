@@ -3,7 +3,7 @@
  * https://polar.sh/docs/features/checkout/session
  */
 import { Webhook } from 'svix';
-import type { BillingInterval, PlanKey } from '@kinsopa/shared';
+import { withPolarLightTheme, type BillingInterval, type PlanKey } from '@kinsopa/shared';
 import { env } from '../env.js';
 
 const API = env.POLAR_SERVER === 'production' ? 'https://api.polar.sh' : 'https://sandbox-api.polar.sh';
@@ -61,7 +61,7 @@ export async function createCheckout(input: {
     customer_email: input.email,
     success_url: input.successUrl,
   });
-  return checkout.url;
+  return withPolarLightTheme(checkout.url);
 }
 
 export async function createPortalSession(userId: string, returnUrl: string): Promise<string> {
@@ -69,7 +69,7 @@ export async function createPortalSession(userId: string, returnUrl: string): Pr
     external_customer_id: userId,
     return_url: returnUrl,
   });
-  return session.customer_portal_url;
+  return withPolarLightTheme(session.customer_portal_url);
 }
 
 /** Ends billing immediately. Used before an account is deleted. */
