@@ -1,56 +1,34 @@
-import { Link, Navigate } from 'react-router-dom';
+import { Link, Navigate, useLocation } from 'react-router-dom';
 import { SignUp } from '@clerk/react';
 import { AuthShell, NotAvailableCard } from './AuthShell';
 import { DemoSignIn } from './DemoSignIn';
+import { authAppearanceFor } from './clerkAppearance';
 import { useAuthState } from '../../lib/auth';
 import { useReturnPath } from '../../lib/returnPath';
 
 export function SignUpPage() {
   const { configured, isSignedIn, isLoaded } = useAuthState();
   const returnPath = useReturnPath('/choose-plan');
+  const { pathname } = useLocation();
 
   if (configured && isLoaded && isSignedIn) {
     return <Navigate to={returnPath} replace />;
   }
 
-  // Clerk's card brings its own heading, "Sign in" link and terms notice, so ours
-  // only appear when Clerk is not configured.
-  const heading = configured
-    ? {}
-    : {
-        title: 'Create your account',
-        subtitle: 'Then pick your plan.',
-        footer: (
-          <>
+  return (
+    <AuthShell
+      mode="sign-up"
+      title="Create your free account"
+      footer={
+        <>
+          <p>
             Already have an account?{' '}
-            <Link to="/sign-in" className="font-medium text-deep-pink hover:underline">
+            <Link to="/sign-in" className="font-semibold text-deep-pink hover:underline">
               Sign in
             </Link>
-          </>
-        ),
-      };
-
-  return (
-    <AuthShell {...heading}>
-      <DemoSignIn returnPath={returnPath} />
-
-      {configured ? (
-        <div className="flex justify-center">
-          <SignUp
-            routing="path"
-            path="/sign-up"
-            signInUrl="/sign-in"
-            forceRedirectUrl={returnPath}
-            appearance={{
-              variables: { colorPrimary: '#F72D6B', borderRadius: '12px' },
-              elements: { card: { boxShadow: '0 20px 40px rgba(31, 36, 51, 0.06)' } },
-            }}
-          />
-        </div>
-      ) : (
-        <>
-          <NotAvailableCard />
-          <p className="mt-4 text-center text-[12px] leading-5 text-muted">
+          </p>
+          {/* Clerk's own footer carries this notice; it is hidden in our appearance. */}
+          <p className="text-[13px] leading-6">
             By continuing you agree to our{' '}
             <Link to="/terms" className="underline">
               terms
@@ -62,6 +40,20 @@ export function SignUpPage() {
             .
           </p>
         </>
+      }
+    >
+      <DemoSignIn returnPath={returnPath} />
+
+      {configured ? (
+        <SignUp
+          routing="path"
+          path="/sign-up"
+          signInUrl="/sign-in"
+          forceRedirectUrl={returnPath}
+          appearance={authAppearanceFor({ hideHeader: pathname === '/sign-up' })}
+        />
+      ) : (
+        <NotAvailableCard />
       )}
     </AuthShell>
   );
