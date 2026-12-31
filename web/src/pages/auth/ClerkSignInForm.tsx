@@ -5,6 +5,7 @@ import { TextInput } from '../../components/ui/Field';
 import { PasswordInput } from '../../components/ui/PasswordInput';
 import { OrDivider, SocialButtons, type SocialStrategy } from './SocialButtons';
 import { useAuthDestination } from './clerkAuth';
+import { useRequestCooldown } from './useRequestCooldown';
 
 type Step = 'credentials' | 'second-factor' | 'reset-email' | 'reset-code' | 'reset-password';
 
@@ -40,6 +41,8 @@ export function ClerkSignInForm({ returnPath }: { returnPath: string }) {
   const [notice, setNotice] = useState<string | null>(null);
   const finished = useRef(false);
   const preparedFactor = useRef<string | null>(null);
+  const codeCooldown = useRequestCooldown('sign-in-code');
+  const resetCooldown = useRequestCooldown('sign-in-reset');
 
   const status = signIn?.status ?? 'needs_identifier';
   const busy = fetchStatus === 'fetching';
@@ -86,9 +89,13 @@ export function ClerkSignInForm({ returnPath }: { returnPath: string }) {
     if (step !== 'second-factor' || !signIn || !needsCode) return;
     if (preparedFactor.current === secondFactor) return;
     preparedFactor.current = secondFactor ?? null;
-    if (secondFactor === 'phone_code') void signIn.mfa.sendPhoneCode();
-    else void signIn.mfa.sendEmailCode();
-  }, [step, signIn, needsCode, secondFactor]);
+    const sent = secondFactor === 'phone_code' ? signIn.mfa.sendPhoneCode() : signIn.mfa.sendEmailCode();
+    void sent
+      .then((result) => {
+        if (!result.error) codeCooldown.start();
+      })
+      .catch(() => {});
+  }, [step, signIn, needsCode, secondFactor, codeCooldown.start]);
 
   const submitCredentials = async (event: FormEvent) => {
     event.preventDefault();
@@ -124,13 +131,16 @@ export function ClerkSignInForm({ returnPath }: { returnPath: string }) {
   };
 
   const resendCode = async () => {
-    if (!signIn || busy) return;
+    if (!signIn || busy || codeCooldown.blocked) return;
     setFailure(null);
     setNotice(null);
     try {
       const result =
         secondFactor === 'phone_code' ? await signIn.mfa.sendPhoneCode() : await signIn.mfa.sendEmailCode();
-      if (!result.error) setNotice('A new code is on its way.');
+      if (!result.error) {
+        codeCooldown.start();
+        setNotice('A new code is on its way.');
+      }
     } catch {
       setFailure(FALLBACK.resetCode);
     }
@@ -152,7 +162,7 @@ export function ClerkSignInForm({ returnPath }: { returnPath: string }) {
 
   const submitResetEmail = async (event: FormEvent) => {
     event.preventDefault();
-    if (!signIn || busy) return;
+    if (!signIn || busy || resetCooldown.blocked) return;
     const identifier = email.trim();
     if (!identifier) return;
     setFailure(null);
@@ -161,6 +171,7 @@ export function ClerkSignInForm({ returnPath }: { returnPath: string }) {
       if (created.error) return;
       const sent = await signIn.resetPasswordEmailCode.sendCode();
       if (sent.error) return;
+      resetCooldown.start();
       setStep('reset-code');
     } catch {
       setFailure(FALLBACK.reset);
@@ -219,11 +230,11 @@ export function ClerkSignInForm({ returnPath }: { returnPath: string }) {
     </p>
   ) : null;
 
-  const footerLink = (label: string, onClick: () => void) => (
+  const footerLink = (label: string, onClick: () => void, disabled = false) => (
     <div className="text-center text-[14px] text-muted">
       <button
         type="button"
-        disabled={busy}
+        disabled={busy || disabled}
         onClick={onClick}
         className="rounded-full font-medium transition-colors hover:text-rose disabled:cursor-not-allowed disabled:opacity-60"
       >
@@ -258,7 +269,13 @@ export function ClerkSignInForm({ returnPath }: { returnPath: string }) {
         <Button type="submit" size="auth" loading={busy} className="w-full font-bold">
           Continue
         </Button>
-        {needsCode ? footerLink('Send a new code', () => void resendCode()) : null}
+        {needsCode
+          ? footerLink(
+              codeCooldown.blocked ? `Send a new code in ${codeCooldown.remaining}s` : 'Send a new code',
+              () => void resendCode(),
+              codeCooldown.blocked,
+            )
+          : null}
         {footerLink('Use a different account', () => void backToSignIn())}
       </form>
     );
@@ -282,8 +299,14 @@ export function ClerkSignInForm({ returnPath }: { returnPath: string }) {
           className="h-12"
         />
         {formError}
-        <Button type="submit" size="auth" loading={busy} className="w-full font-bold">
-          Send reset code
+        <Button
+          type="submit"
+          size="auth"
+          loading={busy}
+          disabled={resetCooldown.blocked}
+          className="w-full font-bold"
+        >
+          {resetCooldown.blocked ? `Send reset code in ${resetCooldown.remaining}s` : 'Send reset code'}
         </Button>
         {footerLink('Back to sign in', () => void backToSignIn())}
       </form>
