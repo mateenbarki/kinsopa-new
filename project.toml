@@ -1,0 +1,18 @@
+# The API is built with Cloud Native Buildpacks on Northflank (heroku/builder:26),
+# not from api/Dockerfile — see "API (Northflank)" in DEPLOY.md. A buildpack image
+# carries only the language runtime, so ffmpeg has to be installed as a system
+# package: the API inspects and renders uploaded media with ffmpeg and ffprobe.
+#
+# Heroku's `.deb` Packages buildpack reads this table and installs the packages
+# into a layer. The launch environment puts
+# /layers/heroku_deb-packages/packages/usr/bin on PATH (and the layer's libraries
+# on LD_LIBRARY_PATH), which is where the API finds both binaries — see
+# api/src/media/tools.ts. The buildpack is optional in heroku/builder:26's default
+# order and detects on the presence of this table, so the buildpack order is left
+# alone here.
+
+[_]
+schema-version = "0.2"
+
+[com.heroku.buildpacks.deb-packages]
+install = ["ffmpeg"]

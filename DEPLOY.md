@@ -9,11 +9,24 @@ Create a PostgreSQL 16 database (a Northflank add-on works) and keep its connect
 
 ## API (Northflank)
 
-1. Build from this repository with Dockerfile `api/Dockerfile` and build context `/` — the
-   repository root, not `api/`. The Dockerfile copies `shared/` and `api/` and installs the
-   workspace from the root lockfile, so an `api/` context cannot build it. Build argument
-   `BUILD_REVISION=$(git rev-parse --short HEAD)` stamps the image; the API reports it on
-   `/healthz`, which is how a deployed container is matched to a commit.
+1. The API service is built with **Cloud Native Buildpacks** (`heroku/builder:26`, Northflank's
+   default stack), not from a Dockerfile. A deployed container shows it on `/healthz`:
+   `runtime.execPath` is under `/layers/heroku_nodejs/…`, `runtime.cwd` is `/workspace/api`, and
+   `build.revision` is `unknown` because a buildpack build has no build argument. A buildpack image
+   contains only the language runtime, so the system packages the API needs are declared in
+   `project.toml` at the repository root, which Heroku's `.deb` Packages buildpack reads:
+   `install = ["ffmpeg"]` provides both `ffmpeg` and `ffprobe`, and the launch environment puts
+   them on `PATH` at `/layers/heroku_deb-packages/packages/usr/bin` (with the layer's libraries on
+   `LD_LIBRARY_PATH`). `project.toml` must stay at the repository root — that is the only place the
+   buildpack looks — and it is the whole reason a buildpack image can inspect media at all.
+   `heroku/deb-packages` is in `heroku/builder:26`'s default order as an optional buildpack and
+   detects on that table, so nothing else has to be configured. If the service's build settings pin
+   a custom buildpack list instead, `heroku/deb-packages` has to be in it for the table to be read.
+   `api/Dockerfile` is a complete alternative image (build context `/`, `BUILD_REVISION`
+   stamping, `ffmpeg` installed and both binaries asserted in the runtime stage): switching the
+   service's build type to Dockerfile with path `api/Dockerfile` and context `/` also works, and
+   then `build.revision` identifies the commit. Use one or the other; if the service builds from the
+   Dockerfile, `project.toml` is simply unused.
 2. Port 8787, health check `GET /healthz`.
 3. Runtime variables: `DATABASE_URL`, `WEB_ORIGIN=https://kinsopa.com` (comma-separated list of
    every browser origin the web app is served from, e.g. `https://kinsopa.com,https://www.kinsopa.com`;
@@ -29,9 +42,12 @@ Create a PostgreSQL 16 database (a Northflank add-on works) and keep its connect
    **No writable data volume is needed**: the API never creates `/data`. Media lives in R2;
    `MEDIA_TMP_DIR` (default `/tmp/kinsopa-media`) is scratch space for `ffprobe`/`ffmpeg` only and
    is emptied after each use.
-   The production image (`api/Dockerfile`, runtime stage) installs `ffmpeg`, which provides both
-   `/usr/bin/ffmpeg` and `/usr/bin/ffprobe`, and fails the build unless `command -v ffmpeg` and
-   `command -v ffprobe` both succeed there. The API resolves each binary to an absolute path
+   The two build types get the binaries differently, and both end up on `PATH`. A buildpack build
+   installs them from `project.toml` (`install = ["ffmpeg"]`) into
+   `/layers/heroku_deb-packages/packages/usr/bin`. `api/Dockerfile`'s runtime stage installs
+   `ffmpeg`, which provides both `/usr/bin/ffmpeg` and `/usr/bin/ffprobe`, and fails the build
+   unless `command -v ffmpeg` and `command -v ffprobe` both succeed there. The API resolves each
+   binary to an absolute path
    (falling back to `/usr/bin`, `/usr/local/bin`, `/bin`, … when `PATH` does not resolve it),
    checks both at startup, logs `media tools ready` with both paths and versions — or an error
    naming the missing binary and the `PATH` the process got — and reports the same result under
@@ -72,7 +88,23 @@ sh api/scripts/verify-image-media-tools.sh kinsopa-api:local
 The script runs `command -v ffmpeg`/`command -v ffprobe`, `ffmpeg -version`/`ffprobe -version`,
 and the API's own startup check inside the image as the image's user — including once with a
 `PATH` that does not contain `/usr/bin`. CI runs the same two commands in
-`.github/workflows/api-image.yml`. This says nothing about what Northflank is running.
+`.github/workflows/api-image.yml`. This says nothing about what Northflank is running, and it does
+not exercise the buildpack build.
+
+**The buildpack build** — proves `project.toml` and the platform agree:
+
+```sh
+docker run --rm -v /var/run/docker.sock:/var/run/docker.sock \
+  -v "$PWD:/workspace" -w /workspace buildpacksio/pack:latest \
+  build kinsopa-api:cnb --builder heroku/builder:26 --trust-builder
+docker run --rm --entrypoint /cnb/lifecycle/launcher kinsopa-api:cnb \
+  /bin/sh -c 'command -v ffprobe && ffprobe -version | head -1'
+```
+
+The `--entrypoint /cnb/lifecycle/launcher` is what makes this a real check: a CNB applies a layer's
+`PATH` and `LD_LIBRARY_PATH` at launch, not in the image's own environment, so
+`docker run --entrypoint sh … -c 'ffprobe -version'` reports "not found" on an image that has the
+binary. The launcher is the environment the service actually starts in.
 
 **The deployed container** — the only evidence that production works:
 
@@ -82,10 +114,13 @@ and the API's own startup check inside the image as the image's user — includi
 2. The container's start log must contain `media tools ready` with both paths and versions. The
    error line, if any, names the missing binary, the `PATH` the process was given and
    `process.execPath`.
-3. `build.revision` on `/healthz` identifies the image. `unknown` means the service is running an
-   image built without `--build-arg BUILD_REVISION=…`; a revision older than the commit that added
-   the binaries means the deploy did not pick up the new image — rebuild and redeploy the API
-   service on Northflank with Dockerfile `api/Dockerfile` and context `/`.
+3. `build.revision` on `/healthz` identifies a Dockerfile-built image; `unknown` is normal on a
+   buildpack build, which has no build argument. `runtime.execPath` tells the two apart —
+   `/layers/heroku_nodejs/…` is the buildpack build, `/usr/local/bin/node` is `api/Dockerfile` — and
+   `mediaTools.*.path` then names where the binary was found
+   (`/layers/heroku_deb-packages/packages/usr/bin/ffprobe` on a buildpack build,
+   `/usr/bin/ffprobe` in the Docker image). A revision older than the commit that added the
+   binaries means the deploy did not pick up the new image — rebuild and redeploy the API service.
 4. An upload that then fails with `ffprobe is not installed` while `/healthz` reports it available
    is a different fault: the code path resolved a path the process cannot execute. The upload log
    then has `media.ffprobe_unavailable` with the command that was spawned (`command`, and whether
