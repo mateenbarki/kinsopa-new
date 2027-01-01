@@ -12,7 +12,8 @@ Create a PostgreSQL 16 database (a Northflank add-on works) and keep its connect
 1. Build from this repository with Dockerfile `api/Dockerfile` and build context `/`.
 2. Port 8787, health check `GET /healthz`.
 3. Runtime variables: `DATABASE_URL`, `WEB_ORIGIN=https://kinsopa.com` (first entry is also used
-   for invitation links), `API_PUBLIC_URL=https://api.kinsopa.com`, `CLERK_SECRET_KEY`,
+   for invitation links and for returning the browser after a social account is connected),
+   `API_PUBLIC_URL=https://api.kinsopa.com`, `CLERK_SECRET_KEY`,
    `CLERK_WEBHOOK_SECRET`, `TOKEN_ENCRYPTION_KEY`, optionally `CLERK_JWT_KEY`.
 4. Before each release, run as a one-off job from the same image:
    `node dist/db/migrate.js && node dist/db/seed.js`
@@ -34,6 +35,22 @@ pnpm --filter @kinsopa/api complimentary grant someone@example.com   # or: revok
 ```
 
 In the production image: `node dist/scripts/access.js grant someone@example.com`.
+
+## Social accounts (Facebook, Instagram)
+
+Both go through Meta's Facebook Login, so one Meta app can serve both.
+
+1. developers.facebook.com → your app → Facebook Login → Settings → Valid OAuth Redirect URIs:
+   add `https://api.kinsopa.com/v1/oauth/facebook/callback` and
+   `https://api.kinsopa.com/v1/oauth/instagram/callback` (plus the local equivalents). They are
+   built from `API_PUBLIC_URL` and must match exactly.
+2. Set on the API: `FACEBOOK_APP_ID`, `FACEBOOK_APP_SECRET`, `INSTAGRAM_APP_ID`,
+   `INSTAGRAM_APP_SECRET` and `TOKEN_ENCRYPTION_KEY` (32 bytes, base64 or 64 hex). Without the
+   token key no account can be stored; without a platform's app id and secret that platform
+   shows "Not available" on Connections, with the missing variable names shown to workspace
+   owners.
+3. Only app roles can authorize while the Meta app is in Development mode; App Review is what
+   opens it to other people.
 
 ## Web (Cloudflare)
 

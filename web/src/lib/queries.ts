@@ -316,6 +316,21 @@ export function useDisconnectAccount(workspaceId: string | null) {
   });
 }
 
+/**
+ * Asks the API for a platform's authorize URL. The browser cannot send the
+ * session token on a top-level navigation, so the redirect happens afterwards.
+ */
+export function useStartConnection(workspaceId: string | null) {
+  const api = useApi();
+  return useMutation({
+    mutationFn: (input: { platform: string; redirectTo?: string }) =>
+      api<{ authorizeUrl: string }>(
+        `/v1/workspaces/${workspaceId}/connections/${input.platform}/start`,
+        { method: 'POST', body: { redirectTo: input.redirectTo } },
+      ),
+  });
+}
+
 export function useDeleteAccount(): UseMutationResult<void, Error, string> {
   const api = useApi();
   return useMutation({

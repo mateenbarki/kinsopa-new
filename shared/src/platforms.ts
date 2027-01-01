@@ -163,7 +163,12 @@ export const PLATFORM_CAPABILITIES: Record<PlatformKey, PlatformCapabilities> = 
     shortLabel: 'Instagram',
     accountRequirement:
       'A professional account (Business or Creator) linked to a Facebook Page.',
-    scopes: ['instagram_basic', 'instagram_content_publish', 'pages_show_list'],
+    scopes: [
+      'instagram_basic',
+      'instagram_content_publish',
+      'pages_show_list',
+      'pages_read_engagement',
+    ],
     permissions: [
       'Read your Instagram professional account',
       'Create media on your behalf',
