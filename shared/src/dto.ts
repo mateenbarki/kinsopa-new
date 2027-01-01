@@ -1,4 +1,5 @@
 import type { PlatformAvailability } from './platforms.js';
+import type { PostTypeKey } from './postRules.js';
 import type { Role } from './roles.js';
 import type { PostStatus, VariantStatus } from './index.js';
 
@@ -86,18 +87,67 @@ export interface PostVariantDTO {
   /** Present on account versions so the UI can label each row without guessing. */
   platform: string | null;
   accountName: string | null;
+  avatarUrl: string | null;
   isOriginal: boolean;
   customized: boolean;
   body: string;
   hashtags: string[];
   linkUrl: string | null;
   altText: string | null;
-  media: unknown[];
+  media: PostMediaDTO[];
   options: Record<string, unknown>;
   status: VariantStatus;
   remoteUrl: string | null;
   errorCode: string | null;
   errorMessage: string | null;
+  /** Where this target stands, in the user's words. */
+  statusDetail: string | null;
+  attempts: number;
+}
+
+/** One file attached to a post target, pointing at a stored asset. */
+export interface PostMediaDTO {
+  id: string;
+  assetId: string | null;
+  kind: 'image' | 'video';
+  mimeType: string;
+  sizeBytes: number;
+  width: number | null;
+  height: number | null;
+  durationSec: number | null;
+  altText?: string;
+  fit?: 'crop' | 'pad' | null;
+  /** Short-lived signed preview URL, built by the API. */
+  previewUrl?: string | null;
+  /** Signed URL handed to the provider at publish time. */
+  publicUrl?: string | null;
+}
+
+/** A file in the media store, after the pipeline read its real metadata. */
+export interface MediaAssetDTO {
+  id: string;
+  kind: 'image' | 'video';
+  mimeType: string;
+  fileName: string;
+  sizeBytes: number;
+  width: number | null;
+  height: number | null;
+  durationSec: number | null;
+  videoCodec: string | null;
+  audioCodec: string | null;
+  status: 'uploading' | 'ready' | 'failed';
+  errorMessage: string | null;
+  previewUrl: string | null;
+  createdAt: string;
+}
+
+export interface UploadSessionDTO {
+  assetId: string;
+  /** Bytes per part; the browser slices the file itself. */
+  partSize: number;
+  /** One signed URL per part, in order. */
+  parts: { index: number; url: string }[];
+  expiresAt: string;
 }
 
 export interface PostDTO {
@@ -105,10 +155,13 @@ export interface PostDTO {
   workspaceId: string;
   body: string;
   hashtags: string[];
+  postType: PostTypeKey;
   status: PostStatus;
   createdAt: string;
   updatedAt: string;
   publishedAt: string | null;
+  scheduledAt: string | null;
+  timeZone: string | null;
   variants: PostVariantDTO[];
 }
 

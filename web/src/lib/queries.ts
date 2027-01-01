@@ -8,6 +8,7 @@ import {
 import type {
   InvitationDTO,
   MeDTO,
+  MediaAssetDTO,
   MemberDTO,
   PlanDTO,
   PlatformStatusDTO,
@@ -85,7 +86,7 @@ export function useWorkspace(workspaceId: string | null) {
 }
 
 export interface PostsFilters {
-  status: 'all' | 'draft' | 'published' | 'failed';
+  status: 'all' | 'draft' | 'scheduled' | 'published' | 'failed';
   platform?: string;
   q?: string;
 }
@@ -397,5 +398,125 @@ export function useDeleteAccountGroup(workspaceId: string) {
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ['connections', workspaceId] });
     },
+  });
+}
+
+/** One account's part of a post, as the composer and the publish route send it. */
+export interface PublishTargetPayload {
+  socialAccountId: string;
+  body: string;
+  hashtags: string[];
+  media: { assetId: string; fit: 'crop' | 'pad' | null }[];
+  options: Record<string, unknown>;
+}
+
+export interface PublishPostPayload {
+  postType: string;
+  body: string;
+  hashtags: string[];
+  targets: PublishTargetPayload[];
+  scheduledAt?: string | null;
+  timeZone?: string;
+}
+
+/**
+ * Saves the whole composer state as a draft, including the files. Used by both
+ * "Save to drafts" and as the first half of publishing a brand-new post.
+ */
+export function useSavePost(workspaceId: string | null, postId: string | null) {
+  const api = useApi();
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (payload: PublishPostPayload) =>
+      postId
+        ? api<{ post: PostDTO }>(`/v1/workspaces/${workspaceId}/posts/${postId}`, {
+            method: 'PATCH',
+            body: payload,
+          })
+        : api<{ post: PostDTO }>(`/v1/workspaces/${workspaceId}/posts`, {
+            method: 'POST',
+            body: payload,
+          }),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ['posts', workspaceId] });
+      void queryClient.invalidateQueries({ queryKey: ['post', workspaceId, postId] });
+    },
+  });
+}
+
+/** Validates, saves and queues one post for every target. */
+export function usePublishPost(workspaceId: string | null) {
+  const api = useApi();
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (input: { postId: string; payload: PublishPostPayload }) =>
+      api<{ post: PostDTO }>(`/v1/workspaces/${workspaceId}/posts/${input.postId}/publish`, {
+        method: 'POST',
+        body: input.payload,
+      }),
+    onSuccess: (_result, input) => {
+      void queryClient.invalidateQueries({ queryKey: ['posts', workspaceId] });
+      void queryClient.invalidateQueries({ queryKey: ['post', workspaceId, input.postId] });
+    },
+  });
+}
+
+/** Retries only the targets that failed, never the ones that already published. */
+export function useRetryTargets(workspaceId: string | null) {
+  const api = useApi();
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (input: { postId: string; variantIds?: string[] }) =>
+      api<{ post: PostDTO }>(`/v1/workspaces/${workspaceId}/posts/${input.postId}/retry`, {
+        method: 'POST',
+        body: input.variantIds ? { variantIds: input.variantIds } : {},
+      }),
+    onSuccess: (_result, input) => {
+      void queryClient.invalidateQueries({ queryKey: ['posts', workspaceId] });
+      void queryClient.invalidateQueries({ queryKey: ['post', workspaceId, input.postId] });
+    },
+  });
+}
+
+/** Cancels the targets that have not started yet. */
+export function useCancelPost(workspaceId: string | null) {
+  const api = useApi();
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (postId: string) =>
+      api<{ post: PostDTO }>(`/v1/workspaces/${workspaceId}/posts/${postId}/cancel`, {
+        method: 'POST',
+      }),
+    onSuccess: (_result, postId) => {
+      void queryClient.invalidateQueries({ queryKey: ['posts', workspaceId] });
+      void queryClient.invalidateQueries({ queryKey: ['post', workspaceId, postId] });
+    },
+  });
+}
+
+/** Records the user's crop/pad decision for one file on one platform. */
+export function useSetTargetFit(workspaceId: string | null, postId: string | null) {
+  const api = useApi();
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (input: { variantId: string; assetId: string; fit: 'crop' | 'pad' | null }) =>
+      api<{ post: PostDTO }>(
+        `/v1/workspaces/${workspaceId}/posts/${postId}/targets/${input.variantId}/media/${input.assetId}/fit`,
+        { method: 'POST', body: { fit: input.fit } },
+      ),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ['post', workspaceId, postId] });
+    },
+  });
+}
+
+/** Media already uploaded to this workspace, offered when reusing a file. */
+export function useMediaAssets(workspaceId: string | null, enabled = true) {
+  const api = useApi();
+  return useQuery({
+    queryKey: ['media', workspaceId],
+    queryFn: () => api<{ assets: MediaAssetDTO[] }>(`/v1/workspaces/${workspaceId}/media`),
+    enabled: Boolean(workspaceId) && enabled,
+    staleTime: 30_000,
   });
 }

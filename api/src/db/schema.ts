@@ -1,6 +1,7 @@
 import {
   bigint,
   boolean,
+  doublePrecision,
   index,
   integer,
   jsonb,
@@ -81,6 +82,12 @@ export const subscriptionStatusEnum = pgEnum('subscription_status', [
 ]);
 
 export const usageKindEnum = pgEnum('usage_kind', ['publish']);
+
+export const mediaAssetStatusEnum = pgEnum('media_asset_status', [
+  'uploading',
+  'ready',
+  'failed',
+]);
 
 const createdAt = timestamp('created_at', { withTimezone: true }).notNull().defaultNow();
 const updatedAt = timestamp('updated_at', { withTimezone: true }).notNull().defaultNow();
@@ -280,6 +287,10 @@ export const posts = pgTable(
     body: text('body').notNull().default(''),
     hashtags: text('hashtags').array().notNull().default(sql`'{}'::text[]`),
     status: postStatusEnum('status').notNull().default('draft'),
+    /** Set when the post is scheduled; the worker releases the jobs at this time. */
+    scheduledAt: timestamp('scheduled_at', { withTimezone: true }),
+    /** The zone the user scheduled in. Display only — the instant above is absolute. */
+    timeZone: text('time_zone'),
     publishedAt: timestamp('published_at', { withTimezone: true }),
     createdAt,
     updatedAt,
@@ -323,6 +334,61 @@ export const postVariants = pgTable(
       .where(sql`${table.isOriginal}`),
     index('post_variants_post_idx').on(table.postId),
   ],
+);
+
+/**
+ * A file the user uploaded, as the pipeline found it. `storageKey` is the
+ * original as uploaded; processed copies live in `media_renders` keyed by the
+ * render profile, so one upload is converted once per platform shape.
+ */
+export const mediaAssets = pgTable(
+  'media_assets',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    workspaceId: uuid('workspace_id')
+      .notNull()
+      .references(() => workspaces.id, { onDelete: 'cascade' }),
+    userId: uuid('user_id').references(() => users.id, { onDelete: 'set null' }),
+    kind: text('kind').notNull(),
+    fileName: text('file_name').notNull(),
+    mime: text('mime').notNull(),
+    sizeBytes: bigint('size_bytes', { mode: 'number' }).notNull(),
+    storageKey: text('storage_key').notNull(),
+    width: integer('width'),
+    height: integer('height'),
+    durationSec: doublePrecision('duration_sec'),
+    videoCodec: text('video_codec'),
+    audioCodec: text('audio_codec'),
+    status: mediaAssetStatusEnum('status').notNull().default('uploading'),
+    errorMessage: text('error_message'),
+    metadata: jsonb('metadata').notNull().default(sql`'{}'::jsonb`),
+    createdAt,
+    updatedAt,
+  },
+  (table) => [
+    index('media_assets_workspace_idx').on(table.workspaceId, table.createdAt),
+    uniqueIndex('media_assets_storage_key_uq').on(table.storageKey),
+  ],
+);
+
+/** A processed copy of an asset for one render profile (e.g. `instagram:image:feed`). */
+export const mediaRenders = pgTable(
+  'media_renders',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    assetId: uuid('asset_id')
+      .notNull()
+      .references(() => mediaAssets.id, { onDelete: 'cascade' }),
+    profile: text('profile').notNull(),
+    storageKey: text('storage_key').notNull(),
+    mime: text('mime').notNull(),
+    sizeBytes: bigint('size_bytes', { mode: 'number' }).notNull(),
+    width: integer('width'),
+    height: integer('height'),
+    durationSec: doublePrecision('duration_sec'),
+    createdAt,
+  },
+  (table) => [uniqueIndex('media_renders_asset_profile_uq').on(table.assetId, table.profile)],
 );
 
 export const tempUploads = pgTable(

@@ -2,6 +2,7 @@ import { buildApp } from './app.js';
 import { env } from './env.js';
 import { closeDatabase } from './db/client.js';
 import { startQueue, stopQueue } from './jobs/queue.js';
+import { startWorker, stopWorker } from './publish/worker.js';
 
 const app = await buildApp();
 
@@ -18,6 +19,12 @@ if (env.QUEUE_ENABLED) {
   await startQueue(app.log);
 }
 
+// Publish jobs, provider polling and the media sweep run in this process, so a
+// scheduled post goes out with no browser open and no second service to deploy.
+if (env.WORKER_ENABLED) {
+  startWorker(app.log);
+}
+
 let shuttingDown = false;
 
 async function shutdown(signal: string): Promise<void> {
@@ -32,6 +39,7 @@ async function shutdown(signal: string): Promise<void> {
   timer.unref();
 
   try {
+    await stopWorker();
     await stopQueue();
     await app.close();
     await closeDatabase();

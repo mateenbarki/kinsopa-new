@@ -1,29 +1,54 @@
 import { useDeferredValue, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
-import { Copy, ExternalLink, Plus, Search, Send, Trash2 } from 'lucide-react';
-import { PLATFORM_CAPABILITIES, VISIBLE_PLATFORM_KEYS, type PostDTO } from '@kinsopa/shared';
+import {
+  CalendarClock,
+  Copy,
+  ExternalLink,
+  Pencil,
+  Plus,
+  RefreshCw,
+  Search,
+  Send,
+  Trash2,
+  XCircle,
+} from 'lucide-react';
+import {
+  PLATFORM_CAPABILITIES,
+  VISIBLE_PLATFORM_KEYS,
+  type PlatformKey,
+  type PostDTO,
+  type PostVariantDTO,
+} from '@kinsopa/shared';
 import { Card, CardBody, PageHeader } from '../../components/ui/Card';
 import { Button, ButtonLink } from '../../components/ui/Button';
 import {
-  AccountStatusPill,
   EmptyState,
   ErrorState,
   LoadingBlock,
   PostStatusPill,
 } from '../../components/ui/Feedback';
-import { PlatformMark } from '../../components/PlatformMark';
-import { Select } from '../../components/ui/Field';
+import { PlatformIcon } from '../../components/brand/PlatformIcon';
 import { useToast } from '../../components/ui/Toast';
 import { useWorkspaceState } from '../../lib/workspace';
-import { useDeletePost, useDuplicatePost, usePosts, type PostsFilters } from '../../lib/queries';
-import { ApiClientError } from '../../lib/api';
+import {
+  useCancelPost,
+  useDeletePost,
+  useDuplicatePost,
+  usePosts,
+  useRetryTargets,
+  type PostsFilters,
+} from '../../lib/queries';
+import { errorMessage } from '../../lib/errors';
+import { formatInZone } from '../../lib/schedule';
 
 const TABS: { key: PostsFilters['status']; label: string }[] = [
   { key: 'all', label: 'All' },
-  { key: 'published', label: 'Published' },
-  { key: 'failed', label: 'Failed' },
+  { key: 'scheduled', label: 'Scheduled' },
+  { key: 'published', label: 'Posted' },
   { key: 'draft', label: 'Drafts' },
 ];
+
+const IN_FLIGHT = new Set(['queued', 'publishing', 'processing']);
 
 export function PostsPage() {
   const { workspaceId } = useWorkspaceState();
@@ -41,6 +66,8 @@ export function PostsPage() {
   });
   const duplicate = useDuplicatePost(workspaceId);
   const remove = useDeletePost(workspaceId);
+  const retry = useRetryTargets(workspaceId);
+  const cancel = useCancelPost(workspaceId);
   const toast = useToast();
 
   const setTab = (next: string) => {
@@ -54,10 +81,7 @@ export function PostsPage() {
 
   return (
     <>
-      <PageHeader
-        title="Posts"
-        description="Everything you’ve written and published."
-      />
+      <PageHeader title="Posts" description="Everything you’ve written, scheduled and published." />
 
       <div className="mb-4 flex flex-wrap items-center gap-2">
         <div
@@ -122,9 +146,7 @@ export function PostsPage() {
       {posts.isLoading ? <LoadingBlock label="Loading posts" /> : null}
       {posts.error ? (
         <ErrorState
-          message={
-            posts.error instanceof ApiClientError ? posts.error.message : 'Posts could not be loaded.'
-          }
+          message={errorMessage(posts.error, 'Posts could not be loaded.')}
           onRetry={() => void posts.refetch()}
         />
       ) : null}
@@ -133,17 +155,19 @@ export function PostsPage() {
         <EmptyState
           icon={Send}
           title={
-            activeTab === 'published'
-              ? 'Nothing published yet'
-              : activeTab === 'failed'
-                ? 'No failed posts'
-                : 'No posts yet'
+            activeTab === 'scheduled'
+              ? 'Nothing scheduled'
+              : activeTab === 'published'
+                ? 'Nothing published yet'
+                : activeTab === 'draft'
+                  ? 'No drafts'
+                  : 'No posts yet'
           }
           description={
-            activeTab === 'published'
-              ? 'Your published posts and their links will show up here.'
-              : activeTab === 'failed'
-                ? 'If a post doesn’t go through, you’ll find it here.'
+            activeTab === 'scheduled'
+              ? 'Schedule a post and it will publish on time, even with the browser closed.'
+              : activeTab === 'published'
+                ? 'Your published posts and their links will show up here.'
                 : 'Write your first post and it will show up here.'
           }
           action={
@@ -162,23 +186,32 @@ export function PostsPage() {
               post={post}
               onDuplicate={() =>
                 duplicate.mutate(post.id, {
-                  onSuccess: () => toast.success('Copied into a new draft. Add your media again.'),
-                  onError: (error) =>
-                    toast.error(
-                      error instanceof ApiClientError ? error.message : 'The post could not be copied.',
-                    ),
+                  onSuccess: () => toast.success('Copied into a new draft, with its files.'),
+                  onError: (error) => toast.error(errorMessage(error, 'The post could not be copied.')),
                 })
               }
               onDelete={() =>
                 remove.mutate(post.id, {
                   onSuccess: () => toast.success('Draft deleted.'),
-                  onError: (error) =>
-                    toast.error(
-                      error instanceof ApiClientError ? error.message : 'The post could not be deleted.',
-                    ),
+                  onError: (error) => toast.error(errorMessage(error, 'The post could not be deleted.')),
                 })
               }
-              busy={duplicate.isPending || remove.isPending}
+              onRetry={(variantId) =>
+                retry.mutate(
+                  { postId: post.id, variantIds: variantId ? [variantId] : undefined },
+                  {
+                    onSuccess: () => toast.success('Retrying that account only.'),
+                    onError: (error) => toast.error(errorMessage(error, 'That retry did not start.')),
+                  },
+                )
+              }
+              onCancel={() =>
+                cancel.mutate(post.id, {
+                  onSuccess: () => toast.success('Cancelled. Nothing was published.'),
+                  onError: (error) => toast.error(errorMessage(error, 'That post could not be cancelled.')),
+                })
+              }
+              busy={duplicate.isPending || remove.isPending || retry.isPending || cancel.isPending}
             />
           ))}
         </ul>
@@ -191,14 +224,22 @@ function PostRow({
   post,
   onDuplicate,
   onDelete,
+  onRetry,
+  onCancel,
   busy,
 }: {
   post: PostDTO;
   onDuplicate: () => void;
   onDelete: () => void;
+  onRetry: (variantId?: string) => void;
+  onCancel: () => void;
   busy: boolean;
 }) {
-  const accountVariants = post.variants.filter((variant) => !variant.isOriginal);
+  const targets = post.variants.filter((variant) => !variant.isOriginal);
+  const scheduled = post.scheduledAt && IN_FLIGHT.has(post.status);
+  const failedTargets = targets.filter(
+    (variant) => variant.status === 'failed' || variant.status === 'needs_review',
+  );
 
   return (
     <Card as="li">
@@ -206,59 +247,79 @@ function PostRow({
         <div className="flex flex-wrap items-start justify-between gap-2">
           <div className="min-w-0 flex-1">
             <p className="whitespace-pre-wrap text-[13.5px] leading-6 text-ink">
-              {post.body.trim() || 'Untitled draft'}
+              {post.body.trim() ||
+                (post.postType === 'story' ? 'Story post' : 'Untitled draft')}
             </p>
             <p className="mt-1 text-[11.5px] text-muted">
-              Created {new Date(post.createdAt).toLocaleDateString()} ·{' '}
-              {post.publishedAt ? `Published ${new Date(post.publishedAt).toLocaleDateString()}` : 'Not published'}
+              {post.postType === 'story' ? 'Story · ' : ''}
+              Created {new Date(post.createdAt).toLocaleDateString()}
+              {post.publishedAt
+                ? ` · Published ${new Date(post.publishedAt).toLocaleDateString()}`
+                : scheduled
+                  ? ` · Scheduled for ${formatInZone(post.scheduledAt as string, post.timeZone)}`
+                  : ' · Not published'}
             </p>
           </div>
           <PostStatusPill status={post.status} />
         </div>
 
-        {accountVariants.length > 0 ? (
+        {targets.length > 0 ? (
           <ul className="space-y-1.5 border-t border-line pt-2.5">
-            {accountVariants.map((variant) => (
-              <li key={variant.id} className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex min-w-0 items-center gap-2">
-                  <PlatformMark platform={variant.platform ?? 'Account'} size={22} />
-                  <span className="truncate text-[12.5px] text-muted">
-                    {variant.accountName ?? 'Account version'} ·{' '}
-                    {variant.customized ? 'Customised' : 'Follows original'}
-                  </span>
-                </div>
-                <div className="flex items-center gap-2">
-                  <AccountStatusPill status={variant.status} />
-                  {variant.remoteUrl ? (
-                    <a
-                      href={variant.remoteUrl}
-                      target="_blank"
-                      rel="noreferrer noopener"
-                      className="inline-flex items-center gap-1 text-[12px] font-medium text-ink hover:underline"
-                    >
-                      Live post
-                      <ExternalLink className="size-3" aria-hidden="true" />
-                    </a>
-                  ) : null}
-                </div>
-              </li>
+            {targets.map((variant) => (
+              <TargetRow key={variant.id} variant={variant} onRetry={() => onRetry(variant.id)} />
             ))}
           </ul>
-        ) : (
-          <p className="border-t border-line pt-2.5 text-[12px] text-muted">
-            Text only.
-          </p>
-        )}
-
-        {post.variants.some((variant) => variant.errorMessage) ? (
-          <p className="rounded-input border border-[#f0c9c7] bg-[#fdf4f3] px-3 py-2 text-[12px] text-[#a3231f]">
-            {post.variants.find((variant) => variant.errorMessage)?.errorMessage}
-          </p>
         ) : null}
 
         <div className="flex flex-wrap items-center gap-2 border-t border-line pt-2.5">
+          {post.status === 'draft' ? (
+            <>
+              <ButtonLink
+                to={`/app/compose?draft=${post.id}`}
+                variant="secondary"
+                size="sm"
+                icon={<Pencil className="size-3.5" aria-hidden="true" />}
+              >
+                Edit
+              </ButtonLink>
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={onDelete}
+                disabled={busy}
+                icon={<Trash2 className="size-3.5" aria-hidden="true" />}
+              >
+                Delete
+              </Button>
+            </>
+          ) : null}
+
+          {scheduled ? (
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={onCancel}
+              disabled={busy}
+              icon={<XCircle className="size-3.5" aria-hidden="true" />}
+            >
+              Cancel
+            </Button>
+          ) : null}
+
+          {failedTargets.length > 0 ? (
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={() => onRetry()}
+              disabled={busy}
+              icon={<RefreshCw className="size-3.5" aria-hidden="true" />}
+            >
+              Retry failed
+            </Button>
+          ) : null}
+
           <Button
-            variant="secondary"
+            variant="ghost"
             size="sm"
             onClick={onDuplicate}
             disabled={busy}
@@ -266,17 +327,7 @@ function PostRow({
           >
             Use again
           </Button>
-          {post.status === 'draft' ? (
-            <Button
-              variant="ghost"
-              size="sm"
-              onClick={onDelete}
-              disabled={busy}
-              icon={<Trash2 className="size-3.5" aria-hidden="true" />}
-            >
-              Delete
-            </Button>
-          ) : null}
+
           {post.publishedAt ? (
             <span className="text-[11.5px] text-muted">
               To remove a live post, delete it on the platform.
@@ -285,5 +336,57 @@ function PostRow({
         </div>
       </CardBody>
     </Card>
+  );
+}
+
+function TargetRow({ variant, onRetry }: { variant: PostVariantDTO; onRetry: () => void }) {
+  const platform = variant.platform as PlatformKey | null;
+  const failed = variant.status === 'failed' || variant.status === 'needs_review';
+
+  return (
+    <li className="flex flex-wrap items-center gap-2 text-[12.5px]">
+      {platform ? <PlatformIcon platform={platform} size={15} /> : null}
+      <span className="truncate font-medium text-ink">
+        {variant.accountName ?? PLATFORM_CAPABILITIES[platform ?? 'facebook']?.label ?? 'Account'}
+      </span>
+      <PostStatusPill status={variant.status} />
+      {variant.statusDetail && variant.status !== 'published' ? (
+        <span className={`min-w-0 flex-1 truncate ${failed ? 'text-[#a3231f]' : 'text-muted'}`}>
+          {variant.statusDetail}
+        </span>
+      ) : (
+        <span className="min-w-0 flex-1" />
+      )}
+      {variant.attempts > 1 ? (
+        <span className="text-[11px] text-muted">{variant.attempts} attempts</span>
+      ) : null}
+      {variant.remoteUrl ? (
+        <a
+          href={variant.remoteUrl}
+          target="_blank"
+          rel="noreferrer noopener"
+          className="inline-flex items-center gap-1 font-semibold text-rose hover:text-rose-hover"
+        >
+          View
+          <ExternalLink className="size-3" aria-hidden="true" />
+        </a>
+      ) : null}
+      {failed ? (
+        <button
+          type="button"
+          onClick={onRetry}
+          className="inline-flex items-center gap-1 rounded-control border border-line px-2 py-0.5 font-semibold text-ink hover:bg-soft"
+        >
+          <RefreshCw className="size-3" aria-hidden="true" />
+          Retry
+        </button>
+      ) : null}
+      {variant.status === 'queued' ? (
+        <span className="inline-flex items-center gap-1 text-[11px] text-muted">
+          <CalendarClock className="size-3" aria-hidden="true" />
+          queued
+        </span>
+      ) : null}
+    </li>
   );
 }

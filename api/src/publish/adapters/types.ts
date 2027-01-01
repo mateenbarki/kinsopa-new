@@ -1,0 +1,80 @@
+import type { PlatformKey, PostTypeKey } from '@kinsopa/shared';
+import type { TokenBundle } from '../../services/tokens.js';
+
+/**
+ * The contract every platform adapter implements.
+ *
+ * An adapter never decides *whether* a post may go to a platform — the shared
+ * rules (`checkTarget`) and the engine did that before queueing. It takes the
+ * already-processed media the engine rendered for this platform and post type,
+ * publishes exactly that (never cropping, trimming or transcoding on its own)
+ * and reports what the provider said.
+ */
+
+/** One file, already rendered for this platform and post type. */
+export interface PreparedMedia {
+  kind: 'image' | 'video';
+  /** Absolute path on the API host, for providers that take the bytes directly. */
+  path: string;
+  /** Signed, expiring public URL, for providers that fetch the file themselves. */
+  url: string;
+  mime: string;
+  width: number | null;
+  height: number | null;
+  durationSec: number | null;
+  sizeBytes: number;
+}
+
+export interface PublishLogger {
+  info: (msg: string, extra?: Record<string, unknown>) => void;
+  warn: (msg: string, extra?: Record<string, unknown>) => void;
+}
+
+export interface PublishContext {
+  account: { id: string; platform: PlatformKey; externalId: string; displayName: string };
+  /** Decrypted for the length of this call. Never logged, never persisted. */
+  token: string;
+  bundle: TokenBundle;
+  postType: PostTypeKey;
+  /** The variant body with its hashtags already appended. */
+  caption: string;
+  hashtags: string[];
+  media: PreparedMedia[];
+  /** The variant's own options: privacy level, cover, page id, … */
+  options: Record<string, unknown>;
+  log: PublishLogger;
+}
+
+export interface AdapterResult {
+  state: 'published' | 'processing' | 'failed';
+  /** The live post, when the provider gives us one. */
+  remoteUrl?: string | null;
+  /** Saved to `post_variants.remote_container_id` so a restart can resume. */
+  containerId?: string | null;
+  /** The provider's own id for the post or upload. */
+  providerRef?: string | null;
+  errorCode?: string | null;
+  /** User-safe: shown as-is in the app. Never a raw provider body. */
+  errorMessage?: string | null;
+  /** True only for clearly temporary failures (rate limit, 5xx, network). */
+  retryable?: boolean;
+}
+
+export interface PlatformAdapter {
+  key: PlatformKey;
+  publish(ctx: PublishContext): Promise<AdapterResult>;
+  /**
+   * Resolves an outcome the engine could not confirm: a container that was
+   * created, a publish call that timed out, a provider still processing.
+   */
+  checkStatus?(ctx: PublishContext, containerId: string): Promise<AdapterResult>;
+}
+
+/** A failed result with nothing provider-specific to say. */
+export function failure(
+  errorCode: string,
+  errorMessage: string,
+  retryable = false,
+): AdapterResult {
+  return { state: 'failed', errorCode, errorMessage, retryable };
+}

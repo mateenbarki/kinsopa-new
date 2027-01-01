@@ -1,4 +1,5 @@
 export * from './platforms.js';
+export * from './postRules.js';
 export * from './roles.js';
 export * from './plans.js';
 export * from './schemas.js';
