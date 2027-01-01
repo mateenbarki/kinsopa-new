@@ -34,6 +34,13 @@ import { db } from '../db/client.js';
 import { env } from '../env.js';
 import { mediaAssets, mediaRenders } from '../db/schema.js';
 import { ApiError, badRequest, notFound } from '../lib/errors.js';
+import {
+  describeUpload,
+  diagnosticEvent,
+  r2Cleanup,
+  safeExtension,
+  setPhase,
+} from '../media/diagnostics.js';
 import { extensionForMime, renderProfileKey, scratchRoot } from '../media/paths.js';
 import { assertProbeMatchesDeclaration, probeMedia } from '../media/probe.js';
 import { renderImage, renderVideo, type RatioMode } from '../media/process.js';
@@ -121,6 +128,18 @@ function partCountFor(sizeBytes: number, partSize: number): number {
   return Math.max(1, Math.ceil(sizeBytes / partSize));
 }
 
+/** Puts a stored upload's details on the diagnostic lines of this request. */
+function describeStoredUpload(row: MediaAssetRow): void {
+  describeUpload({
+    workspaceId: row.workspaceId,
+    bucket: env.R2_BUCKET_NAME,
+    objectKey: row.storageKey,
+    sizeBytes: row.sizeBytes,
+    mimeType: row.mime,
+    fileExtension: safeExtension(row.fileName),
+  });
+}
+
 async function loadAsset(assetId: string): Promise<MediaAssetRow> {
   const rows = await db.select().from(mediaAssets).where(eq(mediaAssets.id, assetId)).limit(1);
   const row = rows[0];
@@ -185,6 +204,8 @@ export async function createUploadSession(input: {
   mimeType: string;
   sizeBytes: number;
   kind: MediaKind;
+  /** The id the route already logs this upload under. */
+  assetId?: string;
 }): Promise<UploadSessionDTO> {
   if (!Number.isFinite(input.sizeBytes) || input.sizeBytes <= 0) {
     throw badRequest('That file is empty.');
@@ -210,8 +231,18 @@ export async function createUploadSession(input: {
     throw badRequest(`That file needs ${partCount} parts; the most we accept is ${MAX_PARTS}.`);
   }
 
-  const assetId = randomUUID();
+  const assetId = input.assetId ?? randomUUID();
   const storageKey = originalObjectKey(input.workspaceId, assetId);
+  describeUpload({
+    workspaceId: input.workspaceId,
+    bucket: env.R2_BUCKET_NAME,
+    objectKey: storageKey,
+    sizeBytes: input.sizeBytes,
+    mimeType: mime,
+    fileExtension: safeExtension(input.fileName),
+  });
+  diagnosticEvent('upload.validation_completed', { partSize, partCount });
+  setPhase('upload');
   // No bucket, no upload: this throws a 503 naming the missing R2 variables
   // instead of keeping the parts on this host's disk.
   const store = mediaStore();
@@ -233,7 +264,7 @@ export async function createUploadSession(input: {
   } catch (error) {
     // The row is what resumes the upload; without it the multipart upload cannot
     // be completed, so its parts are abandoned rather than left in the bucket.
-    await store.abortMultipartUpload({ key: storageKey, uploadId }).catch(() => {});
+    await r2Cleanup(() => store.abortMultipartUpload({ key: storageKey, uploadId }));
     throw error;
   }
 
@@ -255,6 +286,7 @@ export async function createUploadSession(input: {
 export async function appendPart(input: { token: string; body: Buffer }): Promise<void> {
   const claims = requirePartToken(input.token);
   const row = await loadAsset(claims.assetId);
+  describeStoredUpload(row);
   if (row.status === 'ready') return; // A retried part after completion is harmless.
   if (row.status !== 'uploading') {
     throw badRequest('That upload is no longer accepting parts. Start a new upload.');
@@ -313,6 +345,7 @@ export async function completeUpload(input: {
   assetId: string;
 }): Promise<MediaAssetDTO> {
   const row = await getAssetRow(input.workspaceId, input.assetId);
+  describeStoredUpload(row);
   if (row.status === 'ready') return toAssetDTO(row);
   if (row.status === 'failed') {
     throw badRequest(
@@ -359,6 +392,7 @@ export async function completeUpload(input: {
         );
       }
       countClassB();
+      setPhase('verification');
 
       const info = await stat(filePath);
       if (info.size !== row.sizeBytes) {
@@ -408,14 +442,14 @@ export async function completeUpload(input: {
       .where(eq(mediaAssets.id, row.id));
     // Nothing here can be retried: the assembled object, or the half-finished
     // upload with its parts, goes away instead of sitting in the bucket.
-    if (completed) {
-      await store.deleteObject(row.storageKey).catch(() => {});
-    } else {
-      await store.abortMultipartUpload({ key: row.storageKey, uploadId: state.uploadId }).catch(() => {});
-    }
+    await r2Cleanup(() =>
+      completed
+        ? store.deleteObject(row.storageKey)
+        : store.abortMultipartUpload({ key: row.storageKey, uploadId: state.uploadId }),
+    );
     throw error instanceof ApiError
       ? error
-      : new ApiError(422, 'media_processing_failed', message);
+      : new ApiError(422, 'media_processing_failed', message, undefined, { cause: error });
   }
 }
 

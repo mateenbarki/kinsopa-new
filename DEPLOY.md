@@ -11,8 +11,10 @@ Create a PostgreSQL 16 database (a Northflank add-on works) and keep its connect
 
 1. Build from this repository with Dockerfile `api/Dockerfile` and build context `/`.
 2. Port 8787, health check `GET /healthz`.
-3. Runtime variables: `DATABASE_URL`, `WEB_ORIGIN=https://kinsopa.com` (first entry is also used
-   for invitation links and for returning the browser after a social account is connected),
+3. Runtime variables: `DATABASE_URL`, `WEB_ORIGIN=https://kinsopa.com` (comma-separated list of
+   every browser origin the web app is served from, e.g. `https://kinsopa.com,https://www.kinsopa.com`;
+   it is the API's CORS allowlist and Clerk's authorized-parties list, and the first entry is also
+   used for invitation links and for returning the browser after a social account is connected),
    `API_PUBLIC_URL=https://api.kinsopa.com`, `CLERK_SECRET_KEY`,
    `CLERK_WEBHOOK_SECRET`, `TOKEN_ENCRYPTION_KEY`, optionally `CLERK_JWT_KEY`, and the four
    media-storage values `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`,
@@ -23,6 +25,15 @@ Create a PostgreSQL 16 database (a Northflank add-on works) and keep its connect
    **No writable data volume is needed**: the API never creates `/data`. Media lives in R2;
    `MEDIA_TMP_DIR` (default `/tmp/kinsopa-media`) is scratch space for `ffprobe`/`ffmpeg` only and
    is emptied after each use.
+   The production image (`api/Dockerfile`, runtime stage) installs `ffmpeg`, which provides both
+   `/usr/bin/ffmpeg` and `/usr/bin/ffprobe`. The API checks both at startup, logs
+   `media tools ready` (or an error naming the missing binary), and reports the result under
+   `mediaTools` on `GET /healthz`. If that shows `available: false`, the image was built without
+   the package or PATH was overridden.
+   Browser uploads use `PUT /v1/media/part` on the API origin, so CORS allows `PUT` with
+   `content-type` and `authorization` from the origins in `WEB_ORIGIN`. Wildcards in `WEB_ORIGIN`
+   are ignored. An `AccessDenied` from R2 is still an R2 authorization problem and is not changed
+   by CORS or ffmpeg; use the upload logs and `POST /v1/admin/diagnostics/r2` to diagnose it.
 4. Before each release, run as a one-off job from the same image:
    `node dist/db/migrate.js && node dist/db/seed.js`
 

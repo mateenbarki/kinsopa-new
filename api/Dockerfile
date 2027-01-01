@@ -23,6 +23,13 @@ WORKDIR /app
 ENV NODE_ENV=production
 ENV PORT=8787
 
+# ffmpeg (and the ffprobe binary shipped in the same package) inspect and render
+# uploaded media. Installed in the runtime stage so the binaries exist in the
+# image that actually serves requests, not only during the build.
+RUN apk add --no-cache ffmpeg \
+  && ffmpeg -version >/dev/null \
+  && ffprobe -version >/dev/null
+
 RUN addgroup -S kinsopa && adduser -S kinsopa -G kinsopa
 
 COPY --from=build /app/node_modules ./node_modules

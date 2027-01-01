@@ -26,8 +26,9 @@
  */
 
 import type { Readable } from 'node:stream';
-import { r2Config, type R2Config } from '../env.js';
+import { env, r2Config, type R2Config } from '../env.js';
 import { ApiError } from '../lib/errors.js';
+import { diagnosticEvent, reportR2Client } from './diagnostics.js';
 import { createR2Store } from './r2.js';
 
 export type MediaStorageBackend = 'r2' | 'unconfigured';
@@ -114,9 +115,20 @@ let cached: MediaStore | null = null;
  */
 export function createMediaStore(config: R2Config | null): MediaStore {
   if (!config) {
+    diagnosticEvent(
+      'r2.client_unavailable',
+      {
+        accountIdPresent: Boolean(env.R2_ACCOUNT_ID),
+        accessKeyIdPresent: Boolean(env.R2_ACCESS_KEY_ID),
+        secretAccessKeyPresent: Boolean(env.R2_SECRET_ACCESS_KEY),
+      },
+      'error',
+    );
     throw new ApiError(503, 'media_storage_unavailable', MEDIA_STORE_NOT_CONFIGURED);
   }
-  return createR2Store(config);
+  const store = createR2Store(config);
+  reportR2Client(config);
+  return store;
 }
 
 /**
