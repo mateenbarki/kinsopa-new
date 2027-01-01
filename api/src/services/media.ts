@@ -1,21 +1,26 @@
 /**
  * The media service: the only module the rest of the API talks to.
  *
- * Uploads arrive in parts, land as files on disk, and are joined into one
- * original. ffprobe then decides what the file really is — the extension and the
- * client's `content-type` are never trusted — and the row is marked ready with
- * real dimensions. Renders are produced per platform shape and cached in
- * `media_renders`, so one upload is converted once per shape, not once per
- * publish attempt.
+ * Uploads arrive in parts, are staged on local disk, joined into one original and
+ * streamed into the media store (Cloudflare R2) — once. ffprobe then decides what
+ * the file really is (the extension and the client's `content-type` are never
+ * trusted) and the row is marked ready with real dimensions. Local disk holds
+ * nothing durable: the staging copy is removed as soon as the object is stored,
+ * and a render is written to scratch space, uploaded, and thrown away.
  *
- * Nothing here reads a whole video into memory: parts are bounded Buffers and
- * joining is a stream copy.
+ * Renders are produced per platform *shape* and cached in `media_renders`, so one
+ * upload is converted once per shape, not once per destination: Instagram,
+ * Facebook and Threads ask for the same JPEG and get the same object.
+ *
+ * Nothing here reads a whole video into memory: parts are bounded Buffers, the
+ * join is a stream copy, and the store streams in and out.
  */
 
 import { once } from 'node:events';
 import { createReadStream, createWriteStream } from 'node:fs';
-import { access, mkdir, rm, stat, unlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, stat, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import type { Readable } from 'node:stream';
 import { randomUUID } from 'node:crypto';
 import { and, desc, eq, inArray, lt, sql } from 'drizzle-orm';
 import { z } from 'zod';
@@ -34,16 +39,22 @@ import {
   assetDir,
   extensionForMime,
   originalPath,
-  originalStorageKey,
   partPath,
-  renderDir,
-  renderPath,
-  renderStorageKey,
-  resolveStorageKey,
+  renderProfileKey,
 } from '../media/paths.js';
 import { assertProbeMatchesDeclaration, probeMedia } from '../media/probe.js';
 import { renderImage, renderVideo, type RatioMode } from '../media/process.js';
 import { mediaPublicUrl, partUploadUrl, requirePartToken } from '../media/sign.js';
+import {
+  countClassA,
+  countClassB,
+  mediaStore,
+  originalObjectKey,
+  publishingMediaStore,
+  renderObjectKey,
+} from '../media/storage.js';
+import { scrub } from '../publish/adapters/http.js';
+import { deleteAssetObjects, holdObjectForJob, tempObjectUsable } from '../publish/media-lifecycle.js';
 
 const MB = 1024 * 1024;
 /** How long a browser may keep uploading the parts of one session. */
@@ -77,7 +88,8 @@ export interface AssetFacts {
 }
 
 export interface RenderedAsset {
-  path: string;
+  /** The object key in the media store. */
+  key: string;
   url: string;
   mime: string;
   width: number | null;
@@ -107,15 +119,6 @@ function sanitizeFileName(fileName: string): string {
 
 function partCountFor(sizeBytes: number, partSize: number): number {
   return Math.max(1, Math.ceil(sizeBytes / partSize));
-}
-
-async function exists(filePath: string): Promise<boolean> {
-  try {
-    await access(filePath);
-    return true;
-  } catch {
-    return false;
-  }
 }
 
 async function loadAsset(assetId: string): Promise<MediaAssetRow> {
@@ -201,7 +204,7 @@ export async function createUploadSession(input: {
     fileName: sanitizeFileName(input.fileName),
     mime,
     sizeBytes: input.sizeBytes,
-    storageKey: originalStorageKey(input.workspaceId, assetId),
+    storageKey: originalObjectKey(input.workspaceId, assetId),
     status: 'uploading',
     metadata: { partSize, partCount, declaredMime: mime },
   });
@@ -297,6 +300,32 @@ async function removeParts(dir: string, partCount: number): Promise<void> {
 }
 
 /**
+ * Streams a staged file into the media store. One user-safe message either way:
+ * a bucket that is unreachable is our problem, not something to explain with an
+ * S3 error string.
+ */
+async function storeOriginal(input: {
+  key: string;
+  filePath: string;
+  mime: string;
+  sizeBytes: number;
+}): Promise<void> {
+  try {
+    await mediaStore().putFile(input);
+    countClassA(input.sizeBytes);
+  } catch (error) {
+    console.error('[media] storing the upload failed', {
+      message: scrub(error instanceof Error ? error.message : 'unknown error'),
+    });
+    throw new ApiError(
+      503,
+      'media_storage_unavailable',
+      'That file could not be stored. Try again in a moment.',
+    );
+  }
+}
+
+/**
  * Joins the parts, then asks ffprobe what the file actually is. The real MIME
  * type, dimensions, duration and codecs replace what the client claimed. A size
  * that differs from the declared size — by even one byte — is refused.
@@ -332,6 +361,16 @@ export async function completeUpload(input: {
 
     const probe = assertProbeMatchesDeclaration(await probeMedia(target), row.mime);
 
+    // The original is streamed into the media store before the row is marked
+    // ready: a row that says "ready" always points at bytes that exist, and an
+    // interrupted upload is a row that still says "uploading" and is swept later.
+    await storeOriginal({
+      key: row.storageKey,
+      filePath: target,
+      mime: probe.mimeType,
+      sizeBytes: info.size,
+    });
+
     const updated = await db
       .update(mediaAssets)
       .set({
@@ -350,6 +389,9 @@ export async function completeUpload(input: {
       .returning();
 
     await removeParts(dir, partCount);
+    // The store is now the only copy of the original; the staging file is not
+    // a second source of truth and would only drift from it.
+    await rm(target, { force: true });
     const ready = updated[0];
     if (!ready) throw new ApiError(500, 'internal_error', 'Something went wrong.');
     return toAssetDTO(ready);
@@ -401,28 +443,26 @@ export async function deleteAsset(workspaceId: string, assetId: string): Promise
   const deleted = await db
     .delete(mediaAssets)
     .where(and(eq(mediaAssets.id, assetId), eq(mediaAssets.workspaceId, workspaceId)))
-    .returning({ id: mediaAssets.id });
-  if (deleted.length === 0) throw notFound('Media not found.');
+    .returning({ id: mediaAssets.id, storageKey: mediaAssets.storageKey });
+  const removed = deleted[0];
+  if (!removed) throw notFound('Media not found.');
 
+  // The user's own upload goes, together with every temporary render of it. The
+  // store's delete is idempotent, so a half-finished cleanup is safe to repeat.
+  await deleteAssetObjects({ assetId, originalKey: removed.storageKey });
+  await db.delete(mediaRenders).where(eq(mediaRenders.assetId, assetId));
   await rm(assetDir(workspaceId, assetId), { recursive: true, force: true });
-  await rm(renderDir(assetId), { recursive: true, force: true });
 }
 
-/**
- * The file behind a signed link. `variant` is `original` or a render profile
- * key; anything else is a 404, so a guessed profile cannot probe the store.
- */
-export async function mediaFilePathFor(
+/** The stored object behind one asset: the original, or one of its renders. */
+async function mediaObjectFor(
   assetId: string,
   variant: string,
-): Promise<{ path: string; mime: string; sizeBytes: number }> {
+): Promise<{ key: string; mime: string; sizeBytes: number }> {
   if (variant === 'original') {
     const row = await loadAsset(assetId);
     if (row.status !== 'ready') throw notFound('That media file is not available.');
-    const filePath = resolveStorageKey(row.storageKey);
-    const info = await stat(filePath).catch(() => null);
-    if (!info) throw notFound('That media file is not available.');
-    return { path: filePath, mime: row.mime, sizeBytes: info.size };
+    return { key: row.storageKey, mime: row.mime, sizeBytes: row.sizeBytes };
   }
 
   const rows = await db
@@ -432,25 +472,62 @@ export async function mediaFilePathFor(
     .limit(1);
   const render = rows[0];
   if (!render) throw notFound('That media file is not available.');
-  const filePath = resolveStorageKey(render.storageKey);
-  const info = await stat(filePath).catch(() => null);
-  if (!info) throw notFound('That media file is not available.');
-  return { path: filePath, mime: render.mime, sizeBytes: info.size };
+  return { key: render.storageKey, mime: render.mime, sizeBytes: render.sizeBytes };
 }
 
 /**
- * The file to publish to one platform: rendered once per (platform, kind, post
- * type, fit) and cached in `media_renders` with a signed, short-lived URL the
- * provider can fetch.
+ * The bytes behind a signed link, streamed out of the store. `variant` is
+ * `original` or a render profile key; anything else is a 404, so a guessed
+ * profile cannot probe the store.
+ */
+export async function mediaStreamFor(
+  assetId: string,
+  variant: string,
+): Promise<{ stream: Readable; mime: string; sizeBytes: number }> {
+  const object = await mediaObjectFor(assetId, variant);
+  const stream = await mediaStore().getStream(object.key);
+  if (!stream) throw notFound('That media file is not available.');
+  countClassB();
+  return { stream, mime: object.mime, sizeBytes: object.sizeBytes };
+}
+
+/**
+ * The link a platform downloads. With R2 the object is served by Cloudflare under
+ * a presigned URL that lives for `MEDIA_SIGNED_URL_TTL_SECONDS` — six hours by
+ * default, because a provider may fetch a video long after the publish call
+ * returned. There is no local stand-in: a server without a bucket reports that
+ * publishing cannot run, rather than handing out a link to its own disk.
+ */
+async function publishUrlFor(input: { key: string }): Promise<string> {
+  return publishingMediaStore().presignGet(input.key, env.MEDIA_SIGNED_URL_TTL_SECONDS);
+}
+
+/**
+ * The file to publish to one platform: rendered once per shape and stored in the
+ * media store, with a signed link the provider can fetch.
+ *
+ * The cache key is the render *spec*, not the platform: seven destinations that
+ * want the same JPEG share one render row, one uploaded object and one signed
+ * link. The object is held for the publishing job that asked for it, so the
+ * lifecycle sweep cannot delete it while any destination still needs it.
  */
 export async function renderAssetFor(input: {
+  workspaceId: string;
+  postId: string;
+  jobId: string;
+  variantId: string;
   assetId: string;
   platform: PlatformKey;
   postType: PostTypeKey;
   kind: MediaKind;
   fit: 'crop' | 'pad' | null;
 }): Promise<RenderedAsset> {
+  // The destination is checked before anything is downloaded or rendered: with
+  // no bucket there is nowhere to put the object, and no local copy is made.
+  publishingMediaStore();
+
   const row = await loadAsset(input.assetId);
+  if (row.workspaceId !== input.workspaceId) throw notFound('Media not found.');
   if (row.status !== 'ready') {
     throw badRequest('That file is still being processed. Try again in a moment.');
   }
@@ -462,8 +539,47 @@ export async function renderAssetFor(input: {
   // Stories are always 9:16; a fit only exists for the feed shapes. Without a
   // choice, pad: a white/black canvas never loses part of the user's picture.
   const mode: RatioMode = input.fit ?? (profile.targetRatio !== null ? 'pad' : null);
-  const profileKey = [input.platform, input.kind, input.postType, mode ?? 'auto'].join(':');
+  const profileKey = renderProfileKey({
+    mime: profile.mime,
+    maxEdge: profile.maxEdge,
+    targetRatio: profile.targetRatio,
+    mode,
+  });
   const extension = extensionForMime(profile.mime);
+
+  const hold = async (object: {
+    key: string;
+    mime: string;
+    sizeBytes: number;
+    width: number | null;
+    height: number | null;
+    durationSec: number | null;
+    fresh?: boolean;
+  }): Promise<RenderedAsset> => {
+    await holdObjectForJob({
+      workspaceId: input.workspaceId,
+      assetId: row.id,
+      postId: input.postId,
+      jobId: input.jobId,
+      variantId: input.variantId,
+      platform: input.platform,
+      key: object.key,
+      profile: profileKey,
+      mime: object.mime,
+      sizeBytes: object.sizeBytes,
+      fresh: object.fresh,
+    });
+    return {
+      key: object.key,
+      url: await publishUrlFor({ key: object.key }),
+      mime: object.mime,
+      width: object.width,
+      height: object.height,
+      durationSec: object.durationSec,
+      sizeBytes: object.sizeBytes,
+      profile: profileKey,
+    };
+  };
 
   const cachedRows = await db
     .select()
@@ -471,76 +587,91 @@ export async function renderAssetFor(input: {
     .where(and(eq(mediaRenders.assetId, row.id), eq(mediaRenders.profile, profileKey)))
     .limit(1);
   const cached = cachedRows[0];
-  if (cached) {
-    const cachedPath = resolveStorageKey(cached.storageKey);
-    if (await exists(cachedPath)) {
-      return {
-        path: cachedPath,
-        url: mediaPublicUrl({ assetId: row.id, variant: profileKey }),
-        mime: cached.mime,
-        width: cached.width ?? null,
-        height: cached.height ?? null,
-        durationSec: cached.durationSec ?? null,
-        sizeBytes: cached.sizeBytes,
-        profile: profileKey,
-      };
+  if (cached && (await tempObjectUsable(cached.storageKey))) {
+    // Reused, not re-read: no download, no render, no upload.
+    return hold({
+      key: cached.storageKey,
+      mime: cached.mime,
+      sizeBytes: cached.sizeBytes,
+      width: cached.width ?? null,
+      height: cached.height ?? null,
+      durationSec: cached.durationSec ?? null,
+    });
+  }
+  if (cached) await db.delete(mediaRenders).where(eq(mediaRenders.id, cached.id));
+
+  const scratch = await mkdtemp(path.join(env.MEDIA_TMP_DIR, 'render-'));
+  try {
+    const sourcePath = path.join(scratch, 'source');
+    const found = await mediaStore().downloadToFile(row.storageKey, sourcePath);
+    if (!found) throw notFound('That file is no longer stored. Upload it again.');
+    countClassB();
+
+    const outPath = path.join(scratch, `render${extension}`);
+    let width: number | null;
+    let height: number | null;
+    let durationSec: number | null;
+    let sizeBytes: number;
+
+    if (input.kind === 'image') {
+      const rendered = await renderImage({ sourcePath, outPath, profile, mode });
+      width = rendered.width;
+      height = rendered.height;
+      durationSec = null;
+      sizeBytes = rendered.sizeBytes;
+    } else {
+      const rendered = await renderVideo({ sourcePath, outPath, profile, mode });
+      width = rendered.width;
+      height = rendered.height;
+      durationSec = rendered.durationSec;
+      sizeBytes = rendered.sizeBytes;
     }
-    await db.delete(mediaRenders).where(eq(mediaRenders.id, cached.id));
-  }
 
-  const sourcePath = resolveStorageKey(row.storageKey);
-  if (!(await exists(sourcePath))) {
-    throw notFound('That file is no longer on this server. Upload it again.');
-  }
-
-  const outPath = renderPath(row.id, profileKey, extension);
-  let width: number | null;
-  let height: number | null;
-  let durationSec: number | null;
-  let sizeBytes: number;
-
-  if (input.kind === 'image') {
-    const rendered = await renderImage({ sourcePath, outPath, profile, mode });
-    width = rendered.width;
-    height = rendered.height;
-    durationSec = null;
-    sizeBytes = rendered.sizeBytes;
-  } else {
-    const rendered = await renderVideo({ sourcePath, outPath, profile, mode });
-    width = rendered.width;
-    height = rendered.height;
-    durationSec = rendered.durationSec;
-    sizeBytes = rendered.sizeBytes;
-  }
-
-  const storageKey = renderStorageKey(row.id, profileKey, extension);
-  await db
-    .insert(mediaRenders)
-    .values({
+    const storageKey = renderObjectKey({
+      workspaceId: input.workspaceId,
+      jobId: input.jobId,
       assetId: row.id,
       profile: profileKey,
-      storageKey,
+      extension,
+    });
+    await publishingMediaStore().putFile({
+      key: storageKey,
+      filePath: outPath,
+      mime: profile.mime,
+      sizeBytes,
+    });
+    countClassA(sizeBytes);
+
+    await db
+      .insert(mediaRenders)
+      .values({
+        assetId: row.id,
+        profile: profileKey,
+        storageKey,
+        mime: profile.mime,
+        sizeBytes,
+        width,
+        height,
+        durationSec,
+      })
+      .onConflictDoUpdate({
+        target: [mediaRenders.assetId, mediaRenders.profile],
+        set: { storageKey, mime: profile.mime, sizeBytes, width, height, durationSec },
+      });
+
+    return await hold({
+      key: storageKey,
       mime: profile.mime,
       sizeBytes,
       width,
       height,
       durationSec,
-    })
-    .onConflictDoUpdate({
-      target: [mediaRenders.assetId, mediaRenders.profile],
-      set: { storageKey, mime: profile.mime, sizeBytes, width, height, durationSec },
+      fresh: true,
     });
-
-  return {
-    path: outPath,
-    url: mediaPublicUrl({ assetId: row.id, variant: profileKey }),
-    mime: profile.mime,
-    width,
-    height,
-    durationSec,
-    sizeBytes,
-    profile: profileKey,
-  };
+  } finally {
+    // Scratch only: the object is in the store, so nothing here is worth keeping.
+    await rm(scratch, { recursive: true, force: true });
+  }
 }
 
 /** Real facts for a set of assets, for the publish worker's target checks. */
@@ -565,9 +696,9 @@ export async function mediaFactsFor(assetIds: string[]): Promise<Map<string, Ass
   return facts;
 }
 
+/** Removes the local staging directory of an upload. The store is handled separately. */
 async function deleteAssetFiles(workspaceId: string, assetId: string): Promise<void> {
   await rm(assetDir(workspaceId, assetId), { recursive: true, force: true });
-  await rm(renderDir(assetId), { recursive: true, force: true });
 }
 
 /**
@@ -582,13 +713,17 @@ export async function cleanupUnreferencedAssets(): Promise<number> {
   const abandonedCutoff = new Date(Date.now() - ABANDONED_UPLOAD_HOURS * 60 * 60 * 1000);
 
   const abandoned = await db
-    .select({ id: mediaAssets.id, workspaceId: mediaAssets.workspaceId })
+    .select({
+      id: mediaAssets.id,
+      workspaceId: mediaAssets.workspaceId,
+      storageKey: mediaAssets.storageKey,
+    })
     .from(mediaAssets)
     .where(and(eq(mediaAssets.status, 'uploading'), lt(mediaAssets.createdAt, abandonedCutoff)));
 
   const unreferenced = (
     await db.execute(sql`
-      select a.id, a.workspace_id
+      select a.id, a.workspace_id, a.storage_key
       from media_assets a
       where a.status = 'ready'
         and a.created_at < now() - make_interval(hours => ${env.MEDIA_RETENTION_HOURS})
@@ -599,11 +734,15 @@ export async function cleanupUnreferencedAssets(): Promise<number> {
             and v.media @> jsonb_build_array(jsonb_build_object('assetId', a.id::text))
         )
     `)
-  ).rows as { id: string; workspace_id: string }[];
+  ).rows as { id: string; workspace_id: string; storage_key: string }[];
 
   const targets = [
     ...abandoned,
-    ...unreferenced.map((row) => ({ id: row.id, workspaceId: row.workspace_id })),
+    ...unreferenced.map((row) => ({
+      id: row.id,
+      workspaceId: row.workspace_id,
+      storageKey: row.storage_key,
+    })),
   ];
   if (targets.length === 0) return 0;
 
@@ -611,6 +750,9 @@ export async function cleanupUnreferencedAssets(): Promise<number> {
   await db.delete(mediaAssets).where(inArray(mediaAssets.id, ids));
   for (const target of targets) {
     await deleteAssetFiles(target.workspaceId, target.id);
+    // The stored original and every temporary render of it go too; both deletes
+    // are idempotent, so a failure here is retried by the next sweep.
+    await deleteAssetObjects({ assetId: target.id, originalKey: target.storageKey });
   }
   return targets.length;
 }

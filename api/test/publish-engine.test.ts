@@ -9,11 +9,18 @@
  *
  * Rows are created under a random workspace and deleted again at the end.
  */
+import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
+import { mkdtemp, readFile, rm, stat } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { promisify } from 'node:util';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { and, eq, inArray } from 'drizzle-orm';
 import { closeDatabase, db } from '../src/db/client.js';
 import {
+  mediaAssets,
+  mediaObjects,
   postVariants,
   posts,
   publishAttempts,
@@ -23,6 +30,8 @@ import {
   users,
   workspaces,
 } from '../src/db/schema.js';
+import { originalObjectKey, setMediaStore } from '../src/media/storage.js';
+import { memoryMediaStore } from './helpers/memory-media-store.js';
 import { open, seal } from '../src/lib/crypto.js';
 import { adapterFor } from '../src/publish/adapters/index.js';
 import {
@@ -604,5 +613,166 @@ describe('token access', () => {
     expect(access.token).toBe(`token-page-${run}`);
     expect(access.bundle.extra?.pageId).toBe(`page-${run}`);
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+});
+
+/**
+ * Publishing with media, end to end: the engine prepares a render, the adapter is
+ * handed a presigned store link, and the temporary object is deleted only once
+ * every destination of the post has finished with it.
+ */
+describe('publishing media', () => {
+  const store = memoryMediaStore();
+  const run2 = promisify(execFile);
+  let dir = '';
+  let assetId = '';
+  let secondPageId = '';
+
+  beforeAll(async () => {
+    setMediaStore(store);
+
+    dir = await mkdtemp(path.join(tmpdir(), 'kinsopa-publish-media-'));
+    const jpeg = path.join(dir, 'photo.jpg');
+    await run2('ffmpeg', [
+      '-y',
+      '-f',
+      'lavfi',
+      '-i',
+      'testsrc=size=1200x1500:rate=1',
+      '-frames:v',
+      '1',
+      jpeg,
+    ]);
+
+    assetId = randomUUID();
+    const key = originalObjectKey(state.workspaceId, assetId);
+    await db.insert(mediaAssets).values({
+      id: assetId,
+      workspaceId: state.workspaceId,
+      userId: state.userId,
+      kind: 'image',
+      fileName: 'photo.jpg',
+      mime: 'image/jpeg',
+      sizeBytes: (await stat(jpeg)).size,
+      storageKey: key,
+      width: 1200,
+      height: 1500,
+      status: 'ready',
+    });
+    store.objects.set(key, await readFile(jpeg));
+
+    secondPageId = await createAccount('facebook', `page-two-${run}`);
+  });
+
+  afterAll(async () => {
+    setMediaStore(null);
+    await db.delete(mediaObjects).where(eq(mediaObjects.workspaceId, state.workspaceId));
+    if (dir) await rm(dir, { recursive: true, force: true });
+  });
+
+  /** Saves an image post for the given pages and queues one job per page. */
+  async function queueImagePost(accountIds: string[]): Promise<string> {
+    const postId = await createDraftPost('Photo post');
+    await saveTargets({
+      workspaceId: state.workspaceId,
+      postId,
+      postType: 'image',
+      body: 'Photo post',
+      hashtags: [],
+      targets: accountIds.map((socialAccountId) => ({
+        socialAccountId,
+        body: 'Photo post',
+        hashtags: [],
+        media: [{ assetId, fit: null }],
+        options: {},
+      })),
+      scheduledAt: null,
+      timeZone: null,
+    });
+    await enqueuePublish({ workspaceId: state.workspaceId, postId });
+    return postId;
+  }
+
+  it('publishes the rendered file and deletes it once the provider has it', async () => {
+    const postId = await queueImagePost([state.facebookAccountId]);
+
+    const fetchMock = vi.fn(async () => jsonResponse({ id: 'photo-1', post_id: '1001' }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    await runDueJobs(5, silentLogger);
+
+    const variant = (await variantsOf(postId)).find(
+      (candidate) => candidate.socialAccountId !== null,
+    )!;
+    expect(variant.status).toBe('published');
+
+    // The Page was given the presigned store link, never a path on this host.
+    const [, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(String(init.body)).toContain('r2.example');
+
+    const objects = await db
+      .select()
+      .from(mediaObjects)
+      .where(eq(mediaObjects.postId, postId));
+    expect(objects).toHaveLength(1);
+    expect(objects[0]!.state).toBe('deleted');
+    expect(store.objects.has(objects[0]!.key)).toBe(false);
+  });
+
+  it('keeps the shared file until a second destination finishes, even when it fails', async () => {
+    const postId = await queueImagePost([state.facebookAccountId, secondPageId]);
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string | URL | Request) => {
+        const href = String(url);
+        if (href.includes(`/page-two-${run}/photos`)) {
+          return jsonResponse(
+            { error: { message: 'Invalid parameter', type: 'OAuthException', code: 100 } },
+            400,
+          );
+        }
+        return jsonResponse({ id: 'photo-2', post_id: '1002' });
+      }),
+    );
+
+    // Hold the second destination back, so the shared object can be observed
+    // between the two rather than after both have already finished.
+    const jobs = await jobsOf(postId);
+    const failing = jobs.find((job) => job.socialAccountId === secondPageId)!;
+    await db
+      .update(publishJobs)
+      .set({ nextRunAt: new Date(Date.now() + 60 * 60_000) })
+      .where(eq(publishJobs.id, failing.id));
+
+    await runDueJobs(5, silentLogger);
+    const afterFirst = await db
+      .select()
+      .from(mediaObjects)
+      .where(eq(mediaObjects.postId, postId));
+    expect(afterFirst).toHaveLength(1);
+    expect(afterFirst[0]!.state).toBe('stored');
+    expect(store.objects.has(afterFirst[0]!.key)).toBe(true);
+
+    await db
+      .update(publishJobs)
+      .set({ nextRunAt: new Date() })
+      .where(eq(publishJobs.id, failing.id));
+    await runDueJobs(5, silentLogger);
+
+    const afterAll = await db
+      .select()
+      .from(mediaObjects)
+      .where(eq(mediaObjects.postId, postId));
+    expect(afterAll).toHaveLength(1);
+    expect(afterAll[0]!.state).toBe('deleted');
+    expect(store.objects.has(afterAll[0]!.key)).toBe(false);
+
+    const variants = await variantsOf(postId);
+    const statuses = variants
+      .filter((candidate) => candidate.socialAccountId !== null)
+      .map((candidate) => candidate.status)
+      .sort();
+    expect(statuses).toEqual(['failed', 'published']);
   });
 });

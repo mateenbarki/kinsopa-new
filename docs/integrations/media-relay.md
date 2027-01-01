@@ -1,9 +1,11 @@
 # Media relay
 
-Kinsopa keeps a post's media only while a post needs it. A file is uploaded straight to the
-media store, rendered into the format each platform wants, served to the provider through a
-short-lived signed link, and deleted once nothing references it. There is no media library the
-user browses.
+Kinsopa keeps a post's media only while a post needs it. A file is uploaded once into a
+private Cloudflare R2 bucket, rendered into the shape each platform wants, downloaded by the
+provider through a presigned link, and deleted once no destination needs it any more. There is
+no public media URL and no media library the user browses.
+
+Cloudflare setup, bucket rules and environment variables: [r2-media-storage.md](./r2-media-storage.md).
 
 ---
 
@@ -11,100 +13,120 @@ user browses.
 
 | Piece | Where |
 | --- | --- |
-| `media_assets` / `media_renders` tables | `api/src/db/schema.ts` — the uploaded original plus one row per processed render (profile, bytes, dimensions, cache key) |
-| `temp_uploads` table | `api/src/db/schema.ts` — legacy part-upload bookkeeping |
-| Env | `MEDIA_DIR` (default `/data/media`), `MEDIA_PUBLIC_BASE`, `MEDIA_URL_SECRET`, `MEDIA_TMP_DIR`, `MAX_UPLOAD_MB` (250), `UPLOAD_PART_MB` (8), `MIN_FREE_DISK_MB`, `MEDIA_RETENTION_HOURS` (720) |
+| `media_assets` | `api/src/db/schema.ts` — one row per upload; `storage_key` is the object in the bucket (`media/workspaces/<ws>/assets/<id>/original`) |
+| `media_renders` | the render cache: one row per (asset, render shape) with the object key, bytes and dimensions |
+| `media_objects` | the temporary object registry: key, workspace, post, producing job, deletion state, attempt count, `expires_at` |
+| `media_object_refs` | one row per publishing destination that still needs an object (`held`) or is finished with it (`released`) |
+| `temp_uploads` | legacy part-upload bookkeeping, unused |
+| Storage driver | `api/src/media/storage.ts` (keys + backend), `api/src/media/r2.ts` (S3 commands) |
+| Lifecycle | `api/src/publish/media-lifecycle.ts` — holds, releases, the sweep, retries |
+| Env | `R2_*`, `MEDIA_SIGNED_URL_TTL_SECONDS`, `R2_TEMP_RETENTION_HOURS`, `R2_DELETE_MAX_ATTEMPTS`, `MEDIA_DIR`, `MEDIA_TMP_DIR`, `MAX_UPLOAD_MB`, `UPLOAD_PART_MB`, `MEDIA_RETENTION_HOURS` |
 | Media rules per platform | `PLATFORM_CAPABILITIES[key].media` (counts, MIME types, byte limits, aspect, duration, `requiresJpeg`) |
 | Which rule applies per post type | `mediaRuleFor()` in `shared/src/postRules.ts` |
 | Validation | `checkTarget()` in `shared/src/postRules.ts` — the composer and the API call the same function |
-| Upload routes | `api/src/routes/media.ts` — `POST /v1/workspaces/:workspaceId/media` (signed part session), `PUT /v1/media/part?assetId&part&exp&sig` (raw bytes, one part), `POST /v1/workspaces/:workspaceId/media/:mediaId/complete`, `GET /v1/workspaces/:workspaceId/media` (recent uploads), `DELETE …/:mediaId`, and `GET /v1/media/:assetId` (the signed link a provider fetches) |
-| Probe / render | `api/src/media/probe.ts` (ffprobe), `api/src/media/process.ts` (sharp for JPEG, ffmpeg for H.264/AAC MP4) |
-| Store and cleanup | `api/src/services/media.ts` — `cleanupUnreferencedAssets()` deletes files older than `MEDIA_RETENTION_HOURS` that no variant references, plus abandoned uploads |
-| Signed URL helper | `api/src/media/sign.ts` (HMAC-SHA256 over asset, part and expiry) |
-| Publish-time preparation | `api/src/publish/media.ts` — picks the render each target needs, reusing the render cache |
+| Upload routes | `api/src/routes/media.ts` — `POST /v1/workspaces/:workspaceId/media` (signed part session), `PUT /v1/media/part?assetId&part&exp&sig` (raw bytes, one part), `POST /v1/workspaces/:workspaceId/media/:mediaId/complete`, `GET /v1/workspaces/:workspaceId/media`, `DELETE …/:mediaId`, and `GET /v1/media/:assetId` (the preview link) |
+| Probe / render | `api/src/media/probe.ts` (ffprobe), `api/src/media/process.ts` (ffmpeg: JPEG stills, H.264/AAC MP4) |
+| Publish-time preparation | `api/src/publish/media.ts` — asks the media service for the shape this destination needs |
+| Preview links | `api/src/media/sign.ts` (HMAC-SHA256 over asset, variant and expiry) |
 
 Uploading is a session, not a request body: the API signs one URL per part, the browser PUTs
-each part directly, and only the final `complete` call probes the file. No file body passes
+each part itself, and only the final `complete` call probes the file. No file body passes
 through a JSON handler.
 
-`MediaItem` (shared) already carries `kind`, `mimeType`, `sizeBytes`, `width`, `height`,
-`durationSec` — the composer sends it with the variant, and the server must not trust it for
-the real file.
+## 2. Upload → store → render
 
-## 2. Upload endpoint
+1. `POST …/media` creates the `media_assets` row (`status = uploading`) and one signed part URL
+   per part. Parts land in `MEDIA_DIR/assets/<ws>/<assetId>/`.
+2. `PUT /v1/media/part` writes one part. The signed token is the credential; no session needed.
+3. `POST …/media/:id/complete` joins the parts into one file (stream copy), checks the byte
+   count, and asks `ffprobe` what the file really is. The client's `content-type` and the
+   extension are never trusted.
+4. The original is streamed into the bucket (`PutObject`, `ContentLength` set, `Cache-Control:
+   private, no-store`) **before** the row is marked `ready`, so a `ready` row always points at
+   bytes that exist. The staging file and the parts are then removed: local disk is not a
+   second copy of anything.
 
-`POST /v1/workspaces/:workspaceId/uploads` (multipart or raw body, chunked by the client)
-
-1. Auth + `connection:manage`/`post:write`, then rate-limit per user.
-2. Reject when `size > MAX_UPLOAD_MB` or free disk < `MIN_FREE_DISK_MB` (`fs.statfs`).
-3. Stream to `${MEDIA_TMP_DIR}/${uuid}` — never buffer a whole video in memory.
-4. Sniff the real type from the first bytes (do not trust `content-type`), then probe
-   dimensions and duration with `ffprobe` (`fluent-ffmpeg` or a `child_process` call).
-5. Reject a mismatch with the platform's `mimeTypes` / `maxBytesPerFile` / `durationSec` /
-   `aspect` and say how to fix it.
-6. Insert `temp_uploads` with `expires_at = now() + 2 hours`, return
-   `{ uploadId, kind, mime, width, height, durationSec }`.
-7. Resumable chunks: keep the same `uploadId` per chunk, `Content-Range` headers, and a
-   `checksum` on the final chunk.
-
-The browser never talks to the platforms. It uploads once, and the server fans out.
+An interrupted upload is a row that still says `uploading`; the sweep deletes it (and its
+staging directory) after 24 hours, and the browser can re-run `complete` because the parts are
+only removed on success.
 
 ## 3. How each platform receives media
 
-| Platform | How it takes the file |
-| --- | --- |
-| Facebook Pages | Direct multipart upload (`/photos`, `/videos`) |
-| Instagram | **Needs a public HTTPS URL** — a signed, expiring link on `API_PUBLIC_URL` |
-| Threads | Public URL for images/video |
-| LinkedIn | Register upload → PUT bytes to the returned URL |
-| YouTube | Resumable upload, streamed from disk |
-| TikTok | Direct file upload (`FILE_UPLOAD`) or `PULL_FROM_URL` for photos |
-| Pinterest | Image URL or base64; video via register/upload |
-| X (later) | Chunked media upload |
+| Platform | How it takes the file | Adapter |
+| --- | --- | --- |
+| Facebook Pages | Image by URL; video by direct upload (`localFile()` → multipart) | yes |
+| Instagram | **Needs a public HTTPS URL** — the presigned link | yes |
+| TikTok | Video by direct upload (`localFile()`), photos by URL | yes |
+| Threads | URL | adapter not built yet |
+| LinkedIn | Register upload → PUT bytes | adapter not built yet |
+| YouTube | Resumable upload, streamed from disk | adapter not built yet |
+| Pinterest | Image URL | adapter not built yet |
+| X | Chunked upload | adapter not built yet |
 
-Signed media URL format (needed by Instagram, Threads, TikTok photos, Pinterest):
-
-```
-GET /v1/media/:uploadId?exp=<unix>&sig=<hmac>
-sig = base64url(HMAC-SHA256(uploadId + '.' + exp, MEDIA_URL_SECRET))
-```
-
-Validate `exp`, compare `sig` with `constantTimeEquals`, then stream the file. Links expire
-in 15 minutes — long enough for a provider to fetch, short enough to be useless later. Never
-make the path guessable and never serve a directory listing.
-
-`MEDIA_URL_SECRET` should be derived from `TOKEN_ENCRYPTION_KEY` or set as its own secret;
-either way it is not in git.
+`PreparedMedia` carries two things: `url` (a presigned R2 link, valid for
+`MEDIA_SIGNED_URL_TTL_SECONDS` — six hours by default, because a provider may fetch a video
+long after the publish call returned) and `localFile()`, which downloads the object once, only
+for adapters that upload bytes themselves. The engine deletes those local copies when the
+attempt ends.
 
 ## 4. Conversion
 
-Only convert when a platform demands it — and say so in the preview.
+One render per *shape*, not per platform: `renderProfileFor()` ignores the platform, so
+Instagram, Facebook and Threads asking for the same feed JPEG share one render row, one object
+and one upload. The cache key is the spec (`v1-image-jpeg-1440-rauto-auto`), and a story (9:16)
+or a crop/pad choice is a different key, rendered only when a destination needs it.
 
-- Instagram images must be JPEG: re-encode PNG/WebP with `sharp` (`{ quality: 90 }`), keep
-  the original dimensions within Instagram's range.
-- Anything else keeps its original bytes. **No video transcoding**: validate and explain
-  ("This clip is 15 minutes; YouTube accepts it, TikTok does not").
-- The composer preview must show the converted result for that platform, not the original.
+- Images become JPEG (EXIF rotation applied, long edge bounded, sRGB); a fit pads or centre-crops.
+- Video becomes H.264/AAC MP4 with a fast-start header.
+- Renders are produced in `MEDIA_TMP_DIR` scratch space, streamed into the bucket, and the
+  scratch file is deleted in a `finally` block.
 
 ## 5. Cleanup
 
-Delete a file as soon as every target that needed it has finished:
+Each publishing job holds a reference to every object it needs. The object is deleted only when
+**no destination still holds it**:
 
-1. After the last variant of a post reaches a terminal state (published, failed,
-   needs_review) → delete the file, set `temp_uploads.deleted_at`.
-2. Hard expiry: a job every 5 minutes deletes rows where `expires_at < now()` and
-   `deleted_at IS NULL`.
-3. Startup sweep: delete files in `MEDIA_TMP_DIR` with no matching row (a crash mid-upload).
-4. A missing file during publish is a hard failure for that variant: "This file expired.
-   Please upload it again." Never publish a partial file.
+1. A confirmed publish, a terminal failure, or a cancellation releases that job's holds.
+2. `processing` (the provider accepted but has not confirmed) keeps the hold: acceptance is not
+   consumption, and the provider may still be downloading.
+3. Once released, the object is deleted immediately unless a sibling job of the same post is
+   still queued or running — that job would reuse the object instead of uploading it again.
+4. A failed delete is recorded with an attempt count and a backoff (1 min, 2, 4 … capped at an
+   hour) and retried by the sweep, up to `R2_DELETE_MAX_ATTEMPTS`. Deleting a key that is
+   already gone succeeds, so a retry is always safe.
+5. Every object carries `expires_at = created + R2_TEMP_RETENTION_HOURS` (24 h). The sweep
+   deletes at that age even if a destination still holds it, because the bucket's lifecycle
+   rule removes it then anyway — this is what covers abandoned jobs and unconfirmed publishes.
+6. Deleted rows are kept for a day as evidence, then dropped.
 
-`/tmp` is not durable. In production mount a volume or point `MEDIA_TMP_DIR` at an ephemeral
-disk with enough room for one publish wave (250MB × concurrency).
+The sweep runs on the worker tick (every 30 minutes, and once at startup). User uploads are a
+different concern: `cleanupUnreferencedAssets()` removes originals nothing references after
+`MEDIA_RETENTION_HOURS` (30 days), together with every temporary render of them.
 
-## 6. Tests
+## 6. Security
 
-- A file larger than the limit is rejected before it is written.
-- A renamed `.png` claiming `video/mp4` is rejected by sniffing.
-- A signed URL with a tampered `sig` or past `exp` returns 404.
-- Files are gone after a successful publish, a failed publish and expiry.
-- Free-disk guard rejects cleanly with a user-readable message.
+- The bucket is private. Platforms and previews only ever see presigned links or the API's own
+  signed route; neither is stored in the database.
+- Keys embed the workspace id and are never accepted from a client. Every asset lookup is scoped
+  to the caller's workspace (`getAssetRow`, `renderAssetFor`), so another workspace's id is a 404.
+- R2 credentials live only in the API's environment and are never logged; a storage failure
+  reports "could not be stored", not the S3 error.
+- Preview links expire in 15 minutes; provider links in six hours.
+
+## 7. Tests
+
+`api/test/media-storage.test.ts`:
+
+- the store sends one streamed `PutObject` with a private cache header, presigns a link with an
+  expiry and no secret, and treats a delete of a missing key as success;
+- the same shape is uploaded once and reused by a second destination; a story gets its own object;
+- an object survives one destination's release and dies with the last one;
+- a failed delete is retried with a backoff, and an expired object is deleted even while held;
+- another workspace's asset is refused.
+
+`api/test/publish-engine.test.ts` (the `publishing media` block):
+
+- an image post reaches the provider as a presigned link and its temporary object is deleted
+  once the publish is confirmed;
+- with two destinations, the shared object survives the first one finishing and is deleted only
+  after the second — which fails — also finishes.

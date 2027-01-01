@@ -445,6 +445,83 @@ export const publishJobs = pgTable(
   ],
 );
 
+export const mediaObjectStateEnum = pgEnum('media_object_state', [
+  'stored',
+  'deleting',
+  'deleted',
+  'failed',
+]);
+
+export const mediaObjectRefStateEnum = pgEnum('media_object_ref_state', ['held', 'released']);
+
+/**
+ * One temporary object in the media store (a platform render waiting to be
+ * downloaded), with its own deletion state.
+ *
+ * There is no foreign key on `workspaceId`, `assetId`, `postId` or `jobId` on
+ * purpose: the cleanup sweep must still find the object after the post, the
+ * asset or the whole workspace has been deleted, otherwise the bytes would stay
+ * in the bucket until the lifecycle rule caught them.
+ */
+export const mediaObjects = pgTable(
+  'media_objects',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    workspaceId: uuid('workspace_id').notNull(),
+    assetId: uuid('asset_id'),
+    postId: uuid('post_id'),
+    /** The publishing job that produced the object; its key lives under this id. */
+    jobId: uuid('job_id'),
+    key: text('key').notNull(),
+    profile: text('profile').notNull(),
+    mime: text('mime').notNull(),
+    sizeBytes: bigint('size_bytes', { mode: 'number' }).notNull(),
+    state: mediaObjectStateEnum('state').notNull().default('stored'),
+    attempts: integer('attempts').notNull().default(0),
+    nextAttemptAt: timestamp('next_attempt_at', { withTimezone: true }),
+    /** Hard cutoff: the 24-hour lifecycle rule removes the object at this age. */
+    expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+    lastError: text('last_error'),
+    deletedAt: timestamp('deleted_at', { withTimezone: true }),
+    createdAt,
+    updatedAt,
+  },
+  (table) => [
+    uniqueIndex('media_objects_key_uq').on(table.key),
+    index('media_objects_state_idx').on(table.state, table.nextAttemptAt),
+    index('media_objects_workspace_idx').on(table.workspaceId, table.createdAt),
+    index('media_objects_post_idx').on(table.postId),
+  ],
+);
+
+/**
+ * One publishing destination's claim on an object. The object is deleted only
+ * when no destination still holds it, so a post that goes to seven platforms
+ * keeps its media until the last of them is finished.
+ */
+export const mediaObjectRefs = pgTable(
+  'media_object_refs',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    objectId: uuid('object_id')
+      .notNull()
+      .references(() => mediaObjects.id, { onDelete: 'cascade' }),
+    publishJobId: uuid('publish_job_id')
+      .notNull()
+      .references(() => publishJobs.id, { onDelete: 'cascade' }),
+    variantId: uuid('variant_id'),
+    platform: platformEnum('platform'),
+    state: mediaObjectRefStateEnum('state').notNull().default('held'),
+    releasedAt: timestamp('released_at', { withTimezone: true }),
+    createdAt,
+    updatedAt,
+  },
+  (table) => [
+    uniqueIndex('media_object_refs_object_job_uq').on(table.objectId, table.publishJobId),
+    index('media_object_refs_job_idx').on(table.publishJobId, table.state),
+  ],
+);
+
 export const publishAttempts = pgTable('publish_attempts', {
   id: uuid('id').primaryKey().defaultRandom(),
   jobId: uuid('job_id')

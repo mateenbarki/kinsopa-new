@@ -18,6 +18,8 @@
     "complimentary": "tsx src/scripts/access.ts"
   },
   "dependencies": {
+    "@aws-sdk/client-s3": "^3.1200.0",
+    "@aws-sdk/s3-request-presigner": "^3.1200.0",
     "@clerk/backend": "^3.41.0",
     "@fastify/cors": "^11.4.3",
     "@fastify/helmet": "^13.2.1",

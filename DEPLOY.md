@@ -14,7 +14,11 @@ Create a PostgreSQL 16 database (a Northflank add-on works) and keep its connect
 3. Runtime variables: `DATABASE_URL`, `WEB_ORIGIN=https://kinsopa.com` (first entry is also used
    for invitation links and for returning the browser after a social account is connected),
    `API_PUBLIC_URL=https://api.kinsopa.com`, `CLERK_SECRET_KEY`,
-   `CLERK_WEBHOOK_SECRET`, `TOKEN_ENCRYPTION_KEY`, optionally `CLERK_JWT_KEY`.
+   `CLERK_WEBHOOK_SECRET`, `TOKEN_ENCRYPTION_KEY`, optionally `CLERK_JWT_KEY`, and the four
+   media-storage values `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`,
+   `R2_BUCKET_NAME` — without them publishing media has no store and every publish fails with
+   `Publishing media storage is not configured on this server.` See
+   `docs/integrations/r2-media-storage.md`.
 4. Before each release, run as a one-off job from the same image:
    `node dist/db/migrate.js && node dist/db/seed.js`
 

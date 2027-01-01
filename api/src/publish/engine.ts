@@ -24,6 +24,7 @@ import { scrub } from './adapters/http.js';
 import { adapterFor } from './adapters/index.js';
 import type { AdapterResult, PublishContext, PublishLogger } from './adapters/types.js';
 import { mediaFactsForAssets, prepareMedia } from './media.js';
+import { releaseJobObjects } from './media-lifecycle.js';
 
 /**
  * The publishing engine.
@@ -56,6 +57,22 @@ export const silentLogger: JobLogger = {
   warn: () => undefined,
   error: () => undefined,
 };
+
+/**
+ * Releases this destination's hold on its temporary media, which deletes the
+ * object once no other destination still needs it. Bookkeeping must never fail a
+ * publish: the sweep retries anything this misses.
+ */
+async function releaseMedia(jobId: string, log: JobLogger): Promise<void> {
+  try {
+    await releaseJobObjects(jobId, log);
+  } catch (error) {
+    log.warn('media release failed', {
+      jobId,
+      message: error instanceof Error ? scrub(error.message) : 'unknown error',
+    });
+  }
+}
 
 const DEFAULT_MAX_ATTEMPTS = 3;
 /** The first retry waits a minute, then 5, then 25 — capped at half an hour. */
@@ -731,10 +748,12 @@ async function processJob(job: ClaimedJob, log: JobLogger): Promise<void> {
   const variant = variantRows[0];
   if (!variant) {
     await updateJob(job.id, { status: 'cancelled', nextRunAt: null });
+    await releaseMedia(job.id, log);
     return;
   }
   if (variant.status === 'published') {
     await updateJob(job.id, { status: 'succeeded', nextRunAt: null });
+    await releaseMedia(job.id, log);
     return;
   }
 
@@ -756,6 +775,7 @@ async function processJob(job: ClaimedJob, log: JobLogger): Promise<void> {
       lastErrorCode: 'account_missing',
       lastErrorMessage: 'This account is no longer connected.',
     });
+    await releaseMedia(job.id, log);
     return;
   }
 
@@ -776,24 +796,31 @@ async function processJob(job: ClaimedJob, log: JobLogger): Promise<void> {
       lastErrorMessage: message,
     });
     await finishAttempt({ attemptId, outcome: 'failed', errorCode: 'platform_unavailable', errorMessage: message });
+    await releaseMedia(job.id, log);
     return;
   }
 
   const context = { jobId: job.id, variantId: job.variant_id, platform: account.platform };
   let result: AdapterResult;
   let providerRef: string | null = null;
+  let mediaCleanup: (() => Promise<void>) | null = null;
 
   try {
     await updateVariant(job.variant_id, { status: 'publishing' });
 
     const access = await accessTokenFor(job.social_account_id);
     const postType = postTypeOf(variant);
-    const media = await prepareMedia({
+    const prepared = await prepareMedia({
       workspaceId: job.workspace_id,
+      postId: job.post_id,
+      jobId: job.id,
+      variantId: job.variant_id,
       platform: account.platform,
       postType,
       items: mediaItemsOf(variant),
     });
+    mediaCleanup = prepared.cleanup;
+    const media = prepared.media;
 
     const ctx: PublishContext = {
       account: {
@@ -833,6 +860,7 @@ async function processJob(job: ClaimedJob, log: JobLogger): Promise<void> {
         errorCode: 'reconnect_needed',
         errorMessage: error.message,
       });
+      await releaseMedia(job.id, log);
       return;
     }
 
@@ -857,7 +885,11 @@ async function processJob(job: ClaimedJob, log: JobLogger): Promise<void> {
       errorCode: 'internal_error',
       errorMessage: message,
     });
+    await releaseMedia(job.id, log);
     return;
+  } finally {
+    // The local copies made for byte uploads live only for this attempt.
+    if (mediaCleanup) await mediaCleanup().catch(() => undefined);
   }
 
   const errorCode = result.errorCode ?? null;
@@ -878,6 +910,8 @@ async function processJob(job: ClaimedJob, log: JobLogger): Promise<void> {
       lastErrorMessage: null,
     });
     await finishAttempt({ attemptId, outcome: 'succeeded', providerRef });
+    // The provider has the post: nothing needs the temporary media any more.
+    await releaseMedia(job.id, log);
     log.info('published', { ...context, providerRef });
     return;
   }
@@ -940,6 +974,7 @@ async function processJob(job: ClaimedJob, log: JobLogger): Promise<void> {
     lastErrorMessage: errorMessage,
   });
   await finishAttempt({ attemptId, outcome: 'failed', errorCode, errorMessage, providerRef });
+  await releaseMedia(job.id, log);
   log.warn('publish failed', { ...context, errorCode });
 }
 
@@ -1167,6 +1202,7 @@ async function pollJob(job: ClaimedJob, log: JobLogger): Promise<void> {
       outcome: 'succeeded',
       providerRef: result.providerRef ?? containerId,
     });
+    await releaseMedia(job.id, log);
     log.info('published after polling', context);
     return;
   }
@@ -1204,6 +1240,7 @@ async function pollJob(job: ClaimedJob, log: JobLogger): Promise<void> {
     errorMessage: result.errorMessage ?? null,
     providerRef: containerId,
   });
+  await releaseMedia(job.id, log);
 }
 
 // ---------------------------------------------------------------------------
@@ -1301,13 +1338,14 @@ export async function retryTargets(input: {
 export async function cancelPost(input: { workspaceId: string; postId: string }): Promise<void> {
   await loadPostRow(input.workspaceId, input.postId);
 
-  await db.transaction(async (tx) => {
+  const cancelled = await db.transaction(async (tx) => {
     const now = new Date();
 
-    await tx
+    const jobs = await tx
       .update(publishJobs)
       .set({ status: 'cancelled', nextRunAt: null, updatedAt: now })
-      .where(and(eq(publishJobs.postId, input.postId), eq(publishJobs.status, 'queued')));
+      .where(and(eq(publishJobs.postId, input.postId), eq(publishJobs.status, 'queued')))
+      .returning({ id: publishJobs.id });
 
     await tx
       .update(postVariants)
@@ -1336,5 +1374,12 @@ export async function cancelPost(input: { workspaceId: string; postId: string })
         updatedAt: now,
       })
       .where(eq(posts.id, input.postId));
+
+    return jobs;
   });
+
+  // A cancelled destination will never download its media: let it go.
+  for (const job of cancelled) {
+    await releaseMedia(job.id, silentLogger);
+  }
 }
