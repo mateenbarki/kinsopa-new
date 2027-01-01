@@ -144,7 +144,7 @@ async function waitForVideo(
 }
 
 async function uploadBytes(ctx: PublishContext, url: string, media: PreparedMedia): Promise<AdapterResult | null> {
-  const body = await fileBlob(media.path, media.mime);
+  const body = await fileBlob(await media.localFile(), media.mime);
   const uploaded = await uploadBody({
     url,
     method: 'PUT',
@@ -288,7 +288,7 @@ async function publishVideo(
   form.append('description', ctx.caption);
   const firstLine = ctx.caption.split('\n')[0]?.trim();
   if (firstLine) form.append('title', firstLine.slice(0, 200));
-  form.append('source', await fileBlob(media.path, media.mime), 'upload.mp4');
+  form.append('source', await fileBlob(await media.localFile(), media.mime), 'upload.mp4');
 
   const result = await graphRequest({
     url: `${VIDEO_GRAPH_URL}/${pageId}/videos`,

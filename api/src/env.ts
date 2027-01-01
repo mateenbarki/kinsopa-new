@@ -62,6 +62,29 @@ const envSchema = z.object({
   MEDIA_URL_SECRET: optionalString,
   /** Bytes per resumable upload part. */
   UPLOAD_PART_MB: z.coerce.number().int().min(1).max(64).default(8),
+
+  /**
+   * Cloudflare R2: the temporary publishing media store. Credentials live here
+   * and nowhere else. When any of them is missing the API keeps working with a
+   * local staging store and says so, so a fresh checkout still boots.
+   */
+  R2_ACCOUNT_ID: optionalString,
+  R2_ACCESS_KEY_ID: optionalString,
+  R2_SECRET_ACCESS_KEY: optionalString,
+  R2_BUCKET_NAME: optionalString.transform((value) => value ?? 'kinsopa-media-temp'),
+  /** Overrides the endpoint derived from R2_ACCOUNT_ID (tests, S3-compatible servers). */
+  R2_ENDPOINT: optionalString,
+  /**
+   * Only for permanent public assets. Temporary publishing media is private and
+   * is served through presigned links, never this URL.
+   */
+  R2_PUBLIC_URL: optionalString,
+  /** How long a presigned media link stays valid: the provider's download window. */
+  MEDIA_SIGNED_URL_TTL_SECONDS: z.coerce.number().int().min(60).max(604_800).default(21_600),
+  /** Hours a temporary publishing object may live; matches the R2 lifecycle rule. */
+  R2_TEMP_RETENTION_HOURS: z.coerce.number().int().min(1).max(168).default(24),
+  /** Deletion attempts before a failed cleanup is left to the lifecycle rule. */
+  R2_DELETE_MAX_ATTEMPTS: z.coerce.number().int().min(1).max(20).default(8),
   /** Hours an unreferenced asset is kept before the cleanup sweep removes it. */
   MEDIA_RETENTION_HOURS: z.coerce.number().int().min(1).max(8760).default(720),
 
@@ -139,6 +162,36 @@ export const mediaSigningKey: Buffer | null = (() => {
   if (/^[0-9a-fA-F]{64}$/.test(raw)) return Buffer.from(raw, 'hex');
   const decoded = Buffer.from(raw, 'base64');
   return decoded.length >= 32 ? decoded.subarray(0, 32) : Buffer.from(raw, 'utf8').subarray(0, 32);
+})();
+
+export interface R2Config {
+  accountId: string;
+  accessKeyId: string;
+  secretAccessKey: string;
+  bucket: string;
+  endpoint: string;
+}
+
+/**
+ * The R2 configuration, or null when the credentials are incomplete. Never
+ * logged: `endpoint` is derived from the account id, the keys stay in the
+ * environment.
+ */
+export const r2Config: R2Config | null = (() => {
+  const { R2_ACCOUNT_ID, R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY, R2_BUCKET_NAME } = env;
+  if (!R2_ACCOUNT_ID || !R2_ACCESS_KEY_ID || !R2_SECRET_ACCESS_KEY || !R2_BUCKET_NAME) {
+    return null;
+  }
+  return {
+    accountId: R2_ACCOUNT_ID,
+    accessKeyId: R2_ACCESS_KEY_ID,
+    secretAccessKey: R2_SECRET_ACCESS_KEY,
+    bucket: R2_BUCKET_NAME,
+    endpoint: (env.R2_ENDPOINT ?? `https://${R2_ACCOUNT_ID}.r2.cloudflarestorage.com`).replace(
+      /\/+$/,
+      '',
+    ),
+  };
 })();
 
 /** Default origin used when WEB_ORIGIN is unset, so local dev still works. */

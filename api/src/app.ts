@@ -3,7 +3,8 @@ import cors from '@fastify/cors';
 import helmet from '@fastify/helmet';
 import rateLimit from '@fastify/rate-limit';
 import { ZodError, z } from 'zod';
-import { allowedOrigins, env } from './env.js';
+import { allowedOrigins, env, r2Config } from './env.js';
+import { mediaStorageBackend } from './media/storage.js';
 import { ApiError, notFound, sendError } from './lib/errors.js';
 import { authPlugin, defaultUserIdResolver, type UserIdResolver } from './plugins/auth.js';
 import { healthRoutes } from './routes/health.js';
@@ -139,6 +140,17 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
   await app.register(connectionRoutes);
   await app.register(oauthRoutes);
   await app.register(invitationRoutes);
+
+  // Media storage is the one integration whose absence changes where user files
+  // live, so it is stated once, plainly, at startup.
+  if (r2Config) {
+    app.log.info({ backend: mediaStorageBackend() }, 'publishing media storage ready');
+  } else {
+    app.log.warn(
+      'R2 is not configured: uploaded and publishing media is kept under MEDIA_DIR on this host. ' +
+        'Set R2_ACCOUNT_ID, R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY and R2_BUCKET_NAME to store it in Cloudflare R2.',
+    );
+  }
 
   return app;
 }

@@ -45,7 +45,14 @@ async function tick(log: JobLogger): Promise<void> {
   if (Date.now() - lastCleanupAt >= CLEANUP_INTERVAL_MS) {
     lastCleanupAt = Date.now();
     const removed = await cleanupMedia();
-    if (removed > 0) log.info('media cleanup sweep finished', { removed });
+    if (removed.assets > 0 || removed.objects.deleted > 0 || removed.objects.failed > 0) {
+      log.info('media cleanup sweep finished', {
+        assets: removed.assets,
+        temporaryObjects: removed.objects.deleted,
+        deleteFailures: removed.objects.failed,
+        releasedHolds: removed.objects.released,
+      });
+    }
   }
 }
 

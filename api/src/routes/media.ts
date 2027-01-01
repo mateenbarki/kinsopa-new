@@ -7,7 +7,6 @@
  * there, so those routes never call `requireWorkspaceAccess`.
  */
 
-import { createReadStream } from 'node:fs';
 import type { FastifyPluginAsync, FastifyRequest } from 'fastify';
 import { startUploadSchema } from '@kinsopa/shared';
 import { requireWorkspaceAccess } from '../lib/access.js';
@@ -18,7 +17,7 @@ import {
   createUploadSession,
   deleteAsset,
   listAssets,
-  mediaFilePathFor,
+  mediaStreamFor,
   partSizeBytes,
 } from '../services/media.js';
 import { encodePartToken, verifyMediaToken } from '../media/sign.js';
@@ -117,10 +116,13 @@ export const mediaRoutes: FastifyPluginAsync = async (app) => {
   });
 
   /**
-   * Signed file delivery for Instagram, Threads, TikTok photos and Pinterest.
-   * No session: a valid, unexpired signature for this asset and variant is the
-   * whole authorisation. Range requests are not supported — providers fetch the
-   * whole file.
+   * Signed file delivery for the composer's previews. No session: a valid,
+   * unexpired signature for this asset and variant is the whole authorisation.
+   * The bytes are streamed out of the media store, so the object itself stays
+   * private and the API never buffers a video.
+   *
+   * Platforms do not fetch from here: they get a presigned link from the store
+   * (see `publishUrlFor`), which keeps their download off the API.
    */
   app.get('/v1/media/:assetId', async (request, reply) => {
     const { assetId } = request.params as { assetId: string };
@@ -132,10 +134,10 @@ export const mediaRoutes: FastifyPluginAsync = async (app) => {
       throw forbidden('That media link is invalid or has expired.');
     }
 
-    const file = await mediaFilePathFor(assetId, variant);
+    const file = await mediaStreamFor(assetId, variant);
     reply.header('content-type', file.mime);
     reply.header('content-length', file.sizeBytes);
     reply.header('cache-control', 'private, max-age=300');
-    return reply.send(createReadStream(file.path));
+    return reply.send(file.stream);
   });
 };

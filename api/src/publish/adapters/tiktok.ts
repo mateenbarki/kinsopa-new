@@ -150,7 +150,7 @@ async function uploadVideo(
   media: PreparedMedia,
 ): Promise<AdapterResult | null> {
   const { chunkSize, totalChunks } = chunkPlan(media.sizeBytes);
-  const handle = await open(media.path, 'r');
+  const handle = await open(await media.localFile(), 'r');
   try {
     let offset = 0;
     for (let index = 0; index < totalChunks; index += 1) {

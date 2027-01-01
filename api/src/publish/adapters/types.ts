@@ -14,10 +14,17 @@ import type { TokenBundle } from '../../services/tokens.js';
 /** One file, already rendered for this platform and post type. */
 export interface PreparedMedia {
   kind: 'image' | 'video';
-  /** Absolute path on the API host, for providers that take the bytes directly. */
-  path: string;
-  /** Signed, expiring public URL, for providers that fetch the file themselves. */
+  /**
+   * Signed, expiring URL for providers that fetch the file themselves. It stays
+   * valid for the whole download window (`MEDIA_SIGNED_URL_TTL_SECONDS`).
+   */
   url: string;
+  /**
+   * Absolute path of a local copy, for providers that take the bytes directly.
+   * Downloaded on first use and removed when the attempt ends, so a publish that
+   * only needs the URL never pays for the bytes.
+   */
+  localFile: () => Promise<string>;
   mime: string;
   width: number | null;
   height: number | null;
