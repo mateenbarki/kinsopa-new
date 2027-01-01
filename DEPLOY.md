@@ -9,7 +9,11 @@ Create a PostgreSQL 16 database (a Northflank add-on works) and keep its connect
 
 ## API (Northflank)
 
-1. Build from this repository with Dockerfile `api/Dockerfile` and build context `/`.
+1. Build from this repository with Dockerfile `api/Dockerfile` and build context `/` — the
+   repository root, not `api/`. The Dockerfile copies `shared/` and `api/` and installs the
+   workspace from the root lockfile, so an `api/` context cannot build it. Build argument
+   `BUILD_REVISION=$(git rev-parse --short HEAD)` stamps the image; the API reports it on
+   `/healthz`, which is how a deployed container is matched to a commit.
 2. Port 8787, health check `GET /healthz`.
 3. Runtime variables: `DATABASE_URL`, `WEB_ORIGIN=https://kinsopa.com` (comma-separated list of
    every browser origin the web app is served from, e.g. `https://kinsopa.com,https://www.kinsopa.com`;
@@ -26,10 +30,13 @@ Create a PostgreSQL 16 database (a Northflank add-on works) and keep its connect
    `MEDIA_TMP_DIR` (default `/tmp/kinsopa-media`) is scratch space for `ffprobe`/`ffmpeg` only and
    is emptied after each use.
    The production image (`api/Dockerfile`, runtime stage) installs `ffmpeg`, which provides both
-   `/usr/bin/ffmpeg` and `/usr/bin/ffprobe`. The API checks both at startup, logs
-   `media tools ready` (or an error naming the missing binary), and reports the result under
-   `mediaTools` on `GET /healthz`. If that shows `available: false`, the image was built without
-   the package or PATH was overridden.
+   `/usr/bin/ffmpeg` and `/usr/bin/ffprobe`, and fails the build unless `command -v ffmpeg` and
+   `command -v ffprobe` both succeed there. The API resolves each binary to an absolute path
+   (falling back to `/usr/bin`, `/usr/local/bin`, `/bin`, … when `PATH` does not resolve it),
+   checks both at startup, logs `media tools ready` with both paths and versions — or an error
+   naming the missing binary and the `PATH` the process got — and reports the same result under
+   `mediaTools` on `GET /healthz`. `path: null` means the binary is not in the image at all;
+   `available: false` with a path means it is there but will not run.
    Browser uploads use `PUT /v1/media/part` on the API origin, so CORS allows `PUT` with
    `content-type` and `authorization` from the origins in `WEB_ORIGIN`. Wildcards in `WEB_ORIGIN`
    are ignored. An `AccessDenied` from R2 is still an R2 authorization problem and is not changed
@@ -44,6 +51,38 @@ Create a PostgreSQL 16 database (a Northflank add-on works) and keep its connect
    `AUTO_MIGRATE=0` if the release pipeline owns migrations and the API must never touch the
    schema. Migrations are additive and tracked in `api/drizzle/meta`, so running them twice is a
    no-op.
+
+### Verifying the media binaries in the deployed image
+
+A missing `ffprobe` never stops the API from booting: the service answers `/healthz`, and only the
+first upload fails, with `ffprobe is not installed`. Two different things have to be checked, and
+they are not interchangeable.
+
+**The locally built image** — proves the Dockerfile and the application agree:
+
+```sh
+docker build -f api/Dockerfile -t kinsopa-api:local .
+sh api/scripts/verify-image-media-tools.sh kinsopa-api:local
+```
+
+The script runs `command -v ffmpeg`/`command -v ffprobe`, `ffmpeg -version`/`ffprobe -version`,
+and the API's own startup check inside the image as the image's user — including once with a
+`PATH` that does not contain `/usr/bin`. CI runs the same two commands in
+`.github/workflows/api-image.yml`. This says nothing about what Northflank is running.
+
+**The deployed container** — the only evidence that production works:
+
+1. `GET https://api.kinsopa.com/healthz` must show `mediaTools.ffmpeg` and `mediaTools.ffprobe` as
+   `{"available": true, "version": "…", "path": "/usr/bin/ffmpeg"}`.
+2. The container's start log must contain `media tools ready` with both paths and versions. The
+   error line, if any, names the missing binary and the `PATH` the process was given.
+3. `build.revision` on `/healthz` identifies the image. `unknown` means the service is running an
+   image built without `--build-arg BUILD_REVISION=…`; a revision older than the commit that added
+   the binaries means the deploy did not pick up the new image — rebuild and redeploy the API
+   service on Northflank with Dockerfile `api/Dockerfile` and context `/`.
+4. An upload that then fails with `ffprobe is not installed` while `/healthz` reports it available
+   is a different fault: the code path resolved a path the process cannot execute, which the
+   `path` field above names.
 
 ## Billing (Polar)
 

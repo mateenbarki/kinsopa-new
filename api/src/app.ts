@@ -155,14 +155,33 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
 
   // ffmpeg and ffprobe are OS packages, not npm dependencies: an image that
   // forgot them boots fine and only fails on the first upload. Report them once
-  // at startup, and expose the same result on /healthz.
+  // at startup — which build is running, the path each binary was found at, its
+  // version, and the PATH the process actually got — and expose the same result
+  // on /healthz. `path: null` means the binary is not in the image at all;
+  // `available: false` with a path means it is there but cannot run.
   const mediaTools = await refreshMediaTools();
-  if (mediaTools.ffmpeg.available && mediaTools.ffprobe.available) {
-    app.log.info({ mediaTools }, 'media tools ready');
+  const missingMediaTools = (['ffmpeg', 'ffprobe'] as const).filter(
+    (tool) => !mediaTools[tool].available,
+  );
+  if (missingMediaTools.length === 0) {
+    app.log.info(
+      {
+        build: env.BUILD_REVISION,
+        ffmpeg: mediaTools.ffmpeg,
+        ffprobe: mediaTools.ffprobe,
+        path: process.env.PATH ?? '',
+      },
+      'media tools ready',
+    );
   } else {
     app.log.error(
-      { mediaTools },
-      'ffmpeg and/or ffprobe are not available on PATH: uploads cannot be inspected or rendered.',
+      {
+        build: env.BUILD_REVISION,
+        missing: missingMediaTools,
+        mediaTools,
+        path: process.env.PATH ?? '',
+      },
+      `${missingMediaTools.join(' and ')} not found or not runnable: uploads cannot be inspected or rendered.`,
     );
   }
 

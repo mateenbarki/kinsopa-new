@@ -70,11 +70,15 @@ That yields the access key id and secret. The account id is on the R2 overview p
 
 Credentials belong in the API's secret store only, never in a file in the repository.
 
-The API image also needs `ffmpeg` and `ffprobe` on PATH: the upload's `complete` step runs
-`ffprobe` on the downloaded object and publishing renders with `ffmpeg`. `api/Dockerfile` installs
-them in its runtime stage (`apk add --no-cache ffmpeg`). At startup the API checks both and logs
-`media tools ready`, or an error naming the missing binary; `GET /healthz` reports the same result
-as `mediaTools.ffmpeg` and `mediaTools.ffprobe` (`available`, `version`).
+The API image also needs `ffmpeg` and `ffprobe`: the upload's `complete` step runs `ffprobe` on the
+downloaded object and publishing renders with `ffmpeg`. `api/Dockerfile` installs them in its
+runtime stage (`apk add --no-cache ffmpeg`) and fails the build unless `command -v ffmpeg` and
+`command -v ffprobe` both succeed there. The API resolves each binary to an absolute path — asking
+`command -v` first and falling back to `/usr/bin`, `/usr/local/bin`, `/bin`, … so an overridden
+`PATH` does not look like a missing package. At startup it logs `media tools ready` with both paths
+and versions, or an error naming the missing binary and the `PATH`; `GET /healthz` reports the same
+result as `mediaTools.ffmpeg` and `mediaTools.ffprobe` (`available`, `version`, `path`). `path: null`
+means the binary is not in the image; `available: false` with a path means it will not run.
 
 ### Browser upload CORS
 

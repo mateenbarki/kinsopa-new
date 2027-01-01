@@ -1,6 +1,6 @@
 import type { FastifyPluginAsync } from 'fastify';
 import { pingDatabase } from '../db/client.js';
-import { authConfigured, webhookConfigured } from '../env.js';
+import { authConfigured, env, webhookConfigured } from '../env.js';
 import { mediaStorageSnapshot } from '../media/storage.js';
 import { mediaToolsSnapshot } from '../media/tools.js';
 
@@ -16,8 +16,12 @@ export const healthRoutes: FastifyPluginAsync = async (app) => {
       // Which store holds media, and the operations this process has made on it
       // since it started. Never a credential and never a link.
       media: mediaStorageSnapshot(),
-      // Whether ffmpeg and ffprobe were found on PATH at startup.
+      // Whether ffmpeg and ffprobe were found at startup, where, and which
+      // version — so a deployed container can be checked without an upload.
       mediaTools: mediaToolsSnapshot(),
+      // Which build of the image answers this request. `unknown` unless the image
+      // was built with `--build-arg BUILD_REVISION=…`.
+      build: { revision: env.BUILD_REVISION },
       uptimeSec: Math.round(process.uptime()),
       timestamp: new Date().toISOString(),
     };

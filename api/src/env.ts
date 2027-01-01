@@ -45,6 +45,12 @@ const envSchema = z.object({
    */
   ADMIN_USER_IDS: csv,
   API_PUBLIC_URL: optionalString.transform((value) => value ?? 'http://localhost:8787'),
+  /**
+   * Which build of the image this process is: stamped in at image build time with
+   * `--build-arg BUILD_REVISION=…`. Reported on /healthz, so a deployed container
+   * can be matched to a commit instead of guessed at.
+   */
+  BUILD_REVISION: optionalString.transform((value) => value ?? 'unknown'),
 
   CLERK_SECRET_KEY: optionalString,
   CLERK_JWT_KEY: optionalString,
