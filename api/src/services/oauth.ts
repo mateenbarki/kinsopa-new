@@ -195,6 +195,73 @@ async function readJson(response: Response): Promise<unknown> {
   }
 }
 
+/** Meta's own error fields: the only part of a failed body that is ever logged. */
+interface GraphErrorFields {
+  code?: number;
+  subcode?: number;
+  type?: string;
+  message?: string;
+  traceId?: string;
+}
+
+/** Which provider call failed, for the log line. */
+type ProviderStep = 'token exchange' | 'account lookup';
+
+/**
+ * A failed provider call. It carries Meta's error fields and the HTTP status so
+ * the log names the cause; it never holds the request URL, the code or a token.
+ */
+class ProviderError extends Error {
+  readonly step: ProviderStep;
+  readonly status: number | null;
+  readonly graph: GraphErrorFields | null;
+
+  constructor(step: ProviderStep, status: number | null, graph: GraphErrorFields | null) {
+    super(graph?.message ? `${step} failed: ${graph.message}` : `${step} failed`);
+    this.name = 'ProviderError';
+    this.step = step;
+    this.status = status;
+    this.graph = graph;
+  }
+}
+
+/**
+ * Reads a Graph response and throws with Meta's error fields when the call
+ * failed. Without this a rejected exchange looks exactly like an empty answer.
+ */
+async function readGraph(response: Response, step: ProviderStep): Promise<Record<string, unknown>> {
+  const body = (await readJson(response)) as
+    | ({
+        error?: {
+          message?: string;
+          type?: string;
+          code?: number;
+          error_subcode?: number;
+          fbtrace_id?: string;
+        };
+      } & Record<string, unknown>)
+    | null;
+
+  const error = body?.error;
+  if (!response.ok || error) {
+    throw new ProviderError(
+      step,
+      response.status,
+      error
+        ? {
+            code: error.code,
+            subcode: error.error_subcode,
+            type: error.type,
+            message: error.message,
+            traceId: error.fbtrace_id,
+          }
+        : null,
+    );
+  }
+
+  return body ?? {};
+}
+
 /**
  * Facebook: exchanges the code for a user token, then for a long-lived one. Page
  * tokens derived from a long-lived user token do not expire on their own.
@@ -229,8 +296,12 @@ interface InstagramGrant {
 }
 
 /**
- * Unified Login exchanges the code with the Meta app id and secret — not the
- * Instagram product's credentials — and needs no redirect_uri.
+ * Unified Login exchanges the code on the Facebook Login for Business endpoint,
+ * with the Meta app id and secret — not the Instagram product's credentials.
+ *
+ * `redirect_uri` is required there and must be the exact URI the authorize
+ * request sent, so it is built from the same `callbackUrl` call. Leaving it out
+ * makes Meta reject the code and the connection fails with no usable detail.
  */
 async function exchangeInstagramCode(code: string): Promise<InstagramGrant> {
   const { clientId, clientSecret } = appCredentials('instagram');
@@ -238,11 +309,12 @@ async function exchangeInstagramCode(code: string): Promise<InstagramGrant> {
   const url = `${INSTAGRAM_GRAPH_URL}/oauth/access_token?${new URLSearchParams({
     client_id: clientId,
     client_secret: clientSecret,
+    redirect_uri: callbackUrl('instagram'),
     code,
   })}`;
 
-  const token = (await readJson(await fetch(url))) as TokenResponse | null;
-  if (!token?.access_token) throw new Error('token exchange failed');
+  const token = (await readGraph(await fetch(url), 'token exchange')) as TokenResponse;
+  if (!token.access_token) throw new ProviderError('token exchange', null, null);
 
   const expiresIn = token.expires_in && token.expires_in > 0 ? token.expires_in : null;
   return {
@@ -277,16 +349,18 @@ async function fetchInstagramAccounts(
     fields: 'client_business_id',
     access_token: accessToken,
   })}`;
-  const me = (await readJson(await fetch(meUrl))) as { client_business_id?: string } | null;
+  const me = (await readGraph(await fetch(meUrl), 'account lookup')) as {
+    client_business_id?: string;
+  };
 
   const accountsUrl = `${INSTAGRAM_GRAPH_URL}/me/assigned_instagram_accounts?${new URLSearchParams(
     { fields: 'id,username', access_token: accessToken, limit: '100' },
   )}`;
-  const response = await fetch(accountsUrl);
-  if (!response.ok) throw new Error('account lookup failed');
-  const body = (await readJson(response)) as { data?: AssignedInstagramAccount[] } | null;
+  const body = (await readGraph(await fetch(accountsUrl), 'account lookup')) as {
+    data?: AssignedInstagramAccount[];
+  };
 
-  return { clientBusinessId: me?.client_business_id ?? '', accounts: body?.data ?? [] };
+  return { clientBusinessId: me.client_business_id ?? '', accounts: body.data ?? [] };
 }
 
 /**
@@ -415,6 +489,18 @@ async function storeAccounts(input: {
 }
 
 /**
+ * Removes anything credential-shaped from text before it reaches the log: Meta
+ * echoes request parameters back in some errors, and a failed fetch can quote
+ * the URL it was given.
+ */
+function scrub(text: string): string {
+  return text.replace(
+    /(client_secret|access_token|fb_exchange_token|code)=[^&\s"']+/g,
+    '$1=[redacted]',
+  );
+}
+
+/**
  * Finishes a connection. Never throws: every outcome becomes a redirect back to
  * the app with a short flag, so the browser is never left on a JSON error.
  */
@@ -428,12 +514,18 @@ export async function completeConnection(input: {
   try {
     return await runComplete(input);
   } catch (error) {
-    // Provider bodies can echo secrets, so only the error type is logged.
-    console.error(
-      '[oauth] connect failed',
-      input.platform,
-      error instanceof Error ? error.name : 'unknown',
-    );
+    // The authorization code and the tokens never reach the log; the provider's
+    // own error fields, the exception and the stack do, so a failure is
+    // diagnosable from the log line alone.
+    console.error('[oauth] connect failed', {
+      platform: input.platform,
+      name: error instanceof Error ? error.name : 'unknown',
+      message: error instanceof Error ? scrub(error.message) : String(error),
+      ...(error instanceof ProviderError
+        ? { step: error.step, status: error.status, graph: error.graph }
+        : {}),
+      stack: error instanceof Error && error.stack ? scrub(error.stack) : undefined,
+    });
     return { redirectUrl: failureUrl(input.platform, 'provider_error') };
   }
 }

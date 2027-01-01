@@ -290,12 +290,14 @@ describe('oauth connect', () => {
       'https://app.kinsopa.test/app/connections?connected=instagram',
     );
 
-    // The exchange uses the Meta app credentials and no redirect_uri, and nothing
-    // on this path ever looks at a Facebook Page.
+    // The exchange uses the Meta app credentials and the exact callback the
+    // authorize request sent, and nothing on this path ever looks at a Facebook Page.
     const exchange = provider.calls[0]!;
     expect(exchange.url).toContain('https://graph.facebook.com/v27.0/oauth/access_token');
     expect(exchange.url).toContain('client_id=test-instagram-app-id');
-    expect(exchange.url).not.toContain('redirect_uri');
+    expect(new URL(exchange.url).searchParams.get('redirect_uri')).toBe(
+      'https://api.kinsopa.test/v1/oauth/instagram/callback',
+    );
     expect(provider.calls.some((call) => call.url.includes('/me/accounts'))).toBe(false);
     expect(provider.calls.some((call) => call.url.includes('/assigned_instagram_accounts'))).toBe(
       true,
@@ -340,6 +342,56 @@ describe('oauth connect', () => {
     expect(bundle.accessToken).toBe('suat-token');
     expect(bundle.extra.clientBusinessId).toBe('client-business-1');
     expect(bundle.expiresAt).toBeNull();
+  });
+
+  it('names the provider error when Meta rejects the Instagram exchange', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(
+        async () =>
+          new Response(
+            JSON.stringify({
+              error: {
+                message: 'Error validating client secret.',
+                type: 'OAuthException',
+                code: 101,
+                error_subcode: 460,
+                fbtrace_id: 'trace-abc',
+              },
+            }),
+            { status: 400, headers: { 'content-type': 'application/json' } },
+          ),
+      ),
+    );
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    try {
+      const started = await startConnect('owner', 'instagram');
+      const state = new URL(started.json().authorizeUrl).searchParams.get('state');
+
+      const callback = await app.inject({
+        method: 'GET',
+        url: `/v1/oauth/instagram/callback?code=auth-code&state=${state}`,
+      });
+      expect(callback.headers.location).toBe(
+        'https://app.kinsopa.test/app/connections?connect=failed&platform=instagram&reason=provider_error',
+      );
+
+      const [, detail] = logged.mock.calls.at(-1) as [string, Record<string, unknown>];
+      expect(detail).toMatchObject({
+        platform: 'instagram',
+        name: 'ProviderError',
+        step: 'token exchange',
+        status: 400,
+        graph: { code: 101, subcode: 460, type: 'OAuthException' },
+      });
+      // Neither the authorization code nor the app secret may reach the log.
+      const loggedText = JSON.stringify(logged.mock.calls);
+      expect(loggedText).not.toContain('auth-code');
+      expect(loggedText).not.toContain('test-instagram-app-secret');
+    } finally {
+      logged.mockRestore();
+    }
   });
 
   it('reports a login that shared no Instagram account', async () => {
