@@ -20,7 +20,7 @@ import type { RenderProfile } from '@kinsopa/shared';
 import { env } from '../env.js';
 import { ApiError, badRequest, unavailable } from '../lib/errors.js';
 import { probeMedia } from './probe.js';
-import { mediaToolCommand } from './tools.js';
+import { mediaToolCommand, type MediaToolName } from './tools.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -47,8 +47,15 @@ export interface RenderedVideo {
  * `ffmpeg` is looked up once and called by absolute path, so a PATH without
  * /usr/bin is not mistaken for a missing package.
  */
-async function run(tool: string, args: string[], timeout: number): Promise<void> {
-  const command = tool === 'ffmpeg' ? await mediaToolCommand('ffmpeg') : tool;
+async function run(
+  tool: MediaToolName | 'heif-convert',
+  args: string[],
+  timeout: number,
+): Promise<void> {
+  // ffmpeg and ffprobe are always resolved to an absolute path: a bare name here
+  // is what makes a present-but-unresolvable tool look like a missing package.
+  // `heif-convert` is optional and is only ever called by name.
+  const command = tool === 'heif-convert' ? tool : await mediaToolCommand(tool);
   try {
     await execFileAsync(command, args, { timeout, maxBuffer: 16 * 1024 * 1024 });
   } catch (error) {

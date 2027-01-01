@@ -10,6 +10,7 @@ import { execFile } from 'node:child_process';
 import { open } from 'node:fs/promises';
 import { promisify } from 'node:util';
 import { ApiError, badRequest, unavailable } from '../lib/errors.js';
+import { diagnosticEvent } from './diagnostics.js';
 import { mediaToolCommand } from './tools.js';
 
 const execFileAsync = promisify(execFile);
@@ -172,11 +173,12 @@ function numberOf(value: string | undefined): number | null {
 
 async function runFfprobe(filePath: string, demuxer: string | null): Promise<FfprobeOutput> {
   let stdout: string;
+  // Resolved to an absolute path: a PATH without /usr/bin must not read as a
+  // missing package (see `tools.ts`).
+  const command = await mediaToolCommand('ffprobe');
   try {
-    // Resolved to an absolute path: a PATH without /usr/bin must not read as a
-    // missing package (see `tools.ts`).
     const result = await execFileAsync(
-      await mediaToolCommand('ffprobe'),
+      command,
       [
         '-v',
         'error',
@@ -193,6 +195,22 @@ async function runFfprobe(filePath: string, demuxer: string | null): Promise<Ffp
   } catch (error) {
     const failure = error as NodeJS.ErrnoException & { killed?: boolean; stderr?: string };
     if (failure.code === 'ENOENT') {
+      // The client gets one sentence; the operator gets the facts that tell the
+      // two causes apart — a binary that is not in the image (the spawn used the
+      // bare name) and one that is there but cannot be executed (an absolute
+      // path, ENOENT because a shared library is missing or the file vanished).
+      diagnosticEvent(
+        'media.ffprobe_unavailable',
+        {
+          command,
+          resolved: command.startsWith('/'),
+          code: failure.code,
+          syscall: failure.syscall,
+          execPath: process.execPath,
+          path: process.env.PATH ?? null,
+        },
+        'error',
+      );
       throw unavailable('This server cannot read media files: ffprobe is not installed.');
     }
     if (failure.killed) {
