@@ -5,7 +5,7 @@
  *
  * Provider calls are stubbed; everything else (routes, database, crypto) is real.
  */
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { and, eq, inArray } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
@@ -19,6 +19,8 @@ process.env.FACEBOOK_LOGIN_CONFIG_ID = 'test-facebook-config-id';
 process.env.INSTAGRAM_APP_ID = 'test-instagram-app-id';
 process.env.INSTAGRAM_APP_SECRET = 'test-instagram-app-secret';
 process.env.INSTAGRAM_LOGIN_CONFIG_ID = 'test-login-config-id';
+process.env.TIKTOK_CLIENT_KEY = 'test-tiktok-client-key';
+process.env.TIKTOK_CLIENT_SECRET = 'test-tiktok-client-secret';
 process.env.API_PUBLIC_URL = 'https://api.kinsopa.test';
 process.env.WEB_ORIGIN = 'https://app.kinsopa.test';
 process.env.TOKEN_ENCRYPTION_KEY = Buffer.alloc(32, 7).toString('base64');
@@ -108,6 +110,53 @@ function stubFacebookPages(input: { pages: unknown[]; clientBusinessId?: string 
     }
     if (target.includes('/me?fields=client_business_id')) {
       return jsonResponse({ client_business_id: input.clientBusinessId ?? 'client-business-2' });
+    }
+    throw new Error(`unexpected provider call: ${target}`);
+  });
+  vi.stubGlobal('fetch', mock);
+  return { mock, calls };
+}
+
+/**
+ * Stubs TikTok Login Kit: the form-encoded code exchange and the profile the
+ * token belongs to. TikTok answers 200 with an `error.code` of `ok` on success.
+ */
+function stubTikTok(input: {
+  accessToken?: string;
+  refreshToken?: string;
+  openId?: string;
+  displayName?: string;
+}) {
+  const calls: { url: string; body?: Record<string, string> }[] = [];
+  const openId = input.openId ?? 'open-id-1';
+
+  const mock = vi.fn(async (request: string | URL | Request, init?: RequestInit) => {
+    const target = providerUrl(request);
+    calls.push({ url: target, body: formFields(init?.body) });
+
+    if (target.startsWith('https://open.tiktokapis.com/v2/oauth/token/')) {
+      return jsonResponse({
+        access_token: input.accessToken ?? 'tiktok-access-token',
+        expires_in: 86400,
+        refresh_token: input.refreshToken ?? 'tiktok-refresh-token',
+        refresh_expires_in: 31536000,
+        open_id: openId,
+        scope: 'user.info.basic,video.publish,video.upload',
+        token_type: 'Bearer',
+      });
+    }
+    if (target.startsWith('https://open.tiktokapis.com/v2/user/info/')) {
+      return jsonResponse({
+        data: {
+          user: {
+            open_id: openId,
+            union_id: 'union-1',
+            display_name: input.displayName ?? 'Kinsopa Clips',
+            avatar_url: 'https://img.test/tiktok.png',
+          },
+        },
+        error: { code: 'ok', message: '' },
+      });
     }
     throw new Error(`unexpected provider call: ${target}`);
   });
@@ -411,7 +460,7 @@ describe('oauth connect', () => {
         name: 'ProviderError',
         step: 'token exchange',
         status: 400,
-        graph: { code: 101, subcode: 460, type: 'OAuthException' },
+        provider: { code: 101, subcode: 460, type: 'OAuthException' },
       });
       // Neither the authorization code nor the app secret may reach the log.
       const loggedText = JSON.stringify(logged.mock.calls);
@@ -457,6 +506,249 @@ describe('oauth connect', () => {
     } finally {
       process.env.INSTAGRAM_LOGIN_CONFIG_ID = saved;
     }
+  });
+
+  it('starts TikTok at its own Login Kit authorize URL with a PKCE challenge', async () => {
+    const response = await startConnect('owner', 'tiktok');
+    expect(response.statusCode).toBe(200);
+
+    const url = new URL(response.json().authorizeUrl);
+    // TikTok has its own authorize host and its own names for the app credentials.
+    expect(`${url.origin}${url.pathname}`).toBe('https://www.tiktok.com/v2/auth/authorize/');
+    expect(url.searchParams.get('client_key')).toBe('test-tiktok-client-key');
+    expect(url.searchParams.get('response_type')).toBe('code');
+    expect(url.searchParams.get('redirect_uri')).toBe(
+      'https://api.kinsopa.test/v1/oauth/tiktok/callback',
+    );
+    // Login Kit asks for a comma-separated scope list, never a Meta config_id.
+    expect(url.searchParams.get('scope')).toBe('user.info.basic,video.publish,video.upload');
+    expect(url.searchParams.get('config_id')).toBeNull();
+    expect(url.searchParams.get('code_challenge_method')).toBe('S256');
+
+    const state = url.searchParams.get('state')!;
+    expect(state).toBeTruthy();
+
+    // The verifier stays on the state row: only its S256 hash travels to TikTok.
+    const [row] = await db
+      .select()
+      .from(schema.oauthStates)
+      .where(eq(schema.oauthStates.state, state));
+    expect(row!.platform).toBe('tiktok');
+    expect(row!.codeVerifier).toBeTruthy();
+    expect(url.searchParams.get('code_challenge')).toBe(
+      createHash('sha256').update(row!.codeVerifier!).digest('base64url'),
+    );
+  });
+
+  it('connects a TikTok account with the token pair TikTok issued', async () => {
+    const provider = stubTikTok({});
+
+    const started = await startConnect('owner', 'tiktok');
+    const state = new URL(started.json().authorizeUrl).searchParams.get('state')!;
+    const [stateRow] = await db
+      .select()
+      .from(schema.oauthStates)
+      .where(eq(schema.oauthStates.state, state));
+
+    const callback = await app.inject({
+      method: 'GET',
+      url: `/v1/oauth/tiktok/callback?code=tiktok-code&state=${state}`,
+    });
+
+    expect(callback.statusCode).toBe(302);
+    expect(callback.headers.location).toBe(
+      'https://app.kinsopa.test/app/connections?connected=tiktok',
+    );
+
+    // The exchange is form-encoded at TikTok's own endpoint and carries the
+    // verifier the authorize request hashed.
+    const exchange = provider.calls.find((call) =>
+      call.url.startsWith('https://open.tiktokapis.com/v2/oauth/token/'),
+    );
+    expect(exchange).toBeDefined();
+    expect(exchange!.body).toMatchObject({
+      client_key: 'test-tiktok-client-key',
+      client_secret: 'test-tiktok-client-secret',
+      code: 'tiktok-code',
+      grant_type: 'authorization_code',
+      redirect_uri: 'https://api.kinsopa.test/v1/oauth/tiktok/callback',
+      code_verifier: stateRow!.codeVerifier,
+    });
+
+    const [account] = await db
+      .select()
+      .from(schema.socialAccounts)
+      .where(
+        and(
+          eq(schema.socialAccounts.workspaceId, ids.workspace),
+          eq(schema.socialAccounts.platform, 'tiktok'),
+        ),
+      );
+
+    expect(account!.externalId).toBe('open-id-1');
+    expect(account!.displayName).toBe('Kinsopa Clips');
+    expect(account!.avatarUrl).toBe('https://img.test/tiktok.png');
+    expect(account!.status).toBe('connected');
+    expect(account!.scopes).toEqual(['user.info.basic', 'video.publish', 'video.upload']);
+    // A TikTok access token lives 24 hours, so an expiry is always recorded.
+    expect(account!.tokenExpiresAt).not.toBeNull();
+    expect(account!.metadata).toMatchObject({
+      openId: 'open-id-1',
+      loginType: 'tiktok-login-kit',
+      unionId: 'union-1',
+    });
+
+    const [credential] = await db
+      .select()
+      .from(schema.socialCredentials)
+      .where(eq(schema.socialCredentials.socialAccountId, account!.id));
+
+    const bundle = JSON.parse(
+      openSealed({
+        ciphertext: credential!.ciphertext,
+        iv: credential!.iv,
+        authTag: credential!.authTag,
+        keyVersion: credential!.keyVersion,
+      }),
+    );
+    expect(bundle.accessToken).toBe('tiktok-access-token');
+    // TikTok rotates the refresh token, so it is stored from the first exchange.
+    expect(bundle.refreshToken).toBe('tiktok-refresh-token');
+    expect(bundle.expiresAt).toBeTruthy();
+    expect(bundle.refreshExpiresAt).toBeTruthy();
+
+    // Single use: the same state cannot be replayed.
+    const replay = await app.inject({
+      method: 'GET',
+      url: `/v1/oauth/tiktok/callback?code=tiktok-code&state=${state}`,
+    });
+    expect(replay.headers.location).toBe(
+      'https://app.kinsopa.test/app/connections?connect=failed&platform=tiktok&reason=expired',
+    );
+  });
+
+  it('refuses TikTok when its app credentials are missing', async () => {
+    const saved = process.env.TIKTOK_CLIENT_SECRET;
+    delete process.env.TIKTOK_CLIENT_SECRET;
+    try {
+      expect((await startConnect('owner', 'tiktok')).statusCode).toBe(503);
+    } finally {
+      process.env.TIKTOK_CLIENT_SECRET = saved;
+    }
+  });
+
+  it('names the provider error when TikTok rejects the exchange', async () => {
+    // TikTok reports failures in a 200 body: only `error.code` says it failed.
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(
+        async () =>
+          new Response(
+            JSON.stringify({
+              error: {
+                code: 'invalid_grant',
+                message: 'Authorization code is invalid or expired.',
+                log_id: 'log-abc',
+              },
+            }),
+            { status: 200, headers: { 'content-type': 'application/json' } },
+          ),
+      ),
+    );
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    try {
+      const started = await startConnect('owner', 'tiktok');
+      const state = new URL(started.json().authorizeUrl).searchParams.get('state');
+
+      const callback = await app.inject({
+        method: 'GET',
+        url: `/v1/oauth/tiktok/callback?code=tiktok-code&state=${state}`,
+      });
+      expect(callback.headers.location).toBe(
+        'https://app.kinsopa.test/app/connections?connect=failed&platform=tiktok&reason=provider_error',
+      );
+
+      const [, detail] = logged.mock.calls.at(-1) as [string, Record<string, unknown>];
+      expect(detail).toMatchObject({
+        platform: 'tiktok',
+        name: 'ProviderError',
+        step: 'token exchange',
+        provider: { code: 'invalid_grant', logId: 'log-abc' },
+      });
+      // Neither the authorization code, the verifier nor the app secret is logged.
+      const loggedText = JSON.stringify(logged.mock.calls);
+      expect(loggedText).not.toContain('tiktok-code');
+      expect(loggedText).not.toContain('test-tiktok-client-secret');
+    } finally {
+      logged.mockRestore();
+    }
+  });
+
+  it('re-issues a TikTok token and keeps the rotated refresh token', async () => {
+    stubTikTok({ openId: 'open-id-2', displayName: 'Refreshing' });
+    const started = await startConnect('owner', 'tiktok');
+    const state = new URL(started.json().authorizeUrl).searchParams.get('state')!;
+    await app.inject({
+      method: 'GET',
+      url: `/v1/oauth/tiktok/callback?code=tiktok-code&state=${state}`,
+    });
+
+    const [account] = await db
+      .select()
+      .from(schema.socialAccounts)
+      .where(
+        and(
+          eq(schema.socialAccounts.workspaceId, ids.workspace),
+          eq(schema.socialAccounts.externalId, 'open-id-2'),
+        ),
+      );
+    expect(account).toBeDefined();
+
+    const calls: { url: string; body?: Record<string, string> }[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (request: string | URL | Request, init?: RequestInit) => {
+        calls.push({ url: providerUrl(request), body: formFields(init?.body) });
+        return jsonResponse({
+          access_token: 'tiktok-access-token-2',
+          expires_in: 86400,
+          refresh_token: 'tiktok-refresh-token-2',
+          refresh_expires_in: 31536000,
+          open_id: 'open-id-2',
+          scope: 'user.info.basic,video.publish',
+          token_type: 'Bearer',
+        });
+      }),
+    );
+
+    const oauth = await import('../src/services/oauth.js');
+    const result = await oauth.refreshTikTokToken(account!.id);
+
+    expect(calls[0]!.url).toBe('https://open.tiktokapis.com/v2/oauth/token/');
+    expect(calls[0]!.body).toMatchObject({
+      client_key: 'test-tiktok-client-key',
+      client_secret: 'test-tiktok-client-secret',
+      grant_type: 'refresh_token',
+      refresh_token: 'tiktok-refresh-token',
+    });
+    expect(result?.expiresAt).toBeInstanceOf(Date);
+
+    const [credential] = await db
+      .select()
+      .from(schema.socialCredentials)
+      .where(eq(schema.socialCredentials.socialAccountId, account!.id));
+    const bundle = JSON.parse(
+      openSealed({
+        ciphertext: credential!.ciphertext,
+        iv: credential!.iv,
+        authTag: credential!.authTag,
+        keyVersion: credential!.keyVersion,
+      }),
+    );
+    expect(bundle.accessToken).toBe('tiktok-access-token-2');
+    // The old refresh token is spent once used: storing the new one is the point.
+    expect(bundle.refreshToken).toBe('tiktok-refresh-token-2');
   });
 
   it('re-issues an Instagram token through the business portfolio', async () => {

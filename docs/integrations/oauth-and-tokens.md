@@ -24,8 +24,8 @@ The start route answers with the authorize URL instead of redirecting, because t
 cannot attach the session token to a top-level navigation: the web app calls it, then sends
 the browser to the returned URL itself.
 
-Missing: token refresh, revocation and provider data-deletion callbacks, and provider code
-for every platform except Facebook and Instagram.
+Missing: revocation and provider data-deletion callbacks, and provider code for every platform
+except Facebook, Instagram and TikTok.
 
 ## 2. The token bundle
 
@@ -43,10 +43,14 @@ values (short-lived + refresh token, page token + user token) still fits one row
   // provider-specific ids the adapter needs: pageId, loginType:
   // "facebook-unified", configId and clientBusinessId for a Facebook Page;
   // igUserId, loginType: "instagram-unified", configId and clientBusinessId
-  // for Instagram
+  // for Instagram; openId, unionId and loginType: "tiktok-login-kit" for TikTok
   "extra": { "pageId": "123" }
 }
 ```
+
+TikTok is the only provider that fills `refreshToken` and `refreshExpiresAt`: its access token
+lives 24 hours and the refresh token is rotated on every refresh, so the rotated value must be
+written back or the account breaks (`refreshTikTokToken()`).
 
 Both Meta platforms store a **Business Integration System User access token** (SUAT) from
 their own Facebook Login for Business configuration — Facebook's asks for a Facebook Page

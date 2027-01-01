@@ -36,7 +36,7 @@ pnpm --filter @kinsopa/api complimentary grant someone@example.com   # or: revok
 
 In the production image: `node dist/scripts/access.js grant someone@example.com`.
 
-## Social accounts (Facebook, Instagram)
+## Social accounts (Facebook, Instagram, TikTok)
 
 Facebook and Instagram are **two Facebook Login for Business configurations in the same Meta
 app**, each with a System-user access token: Facebook asks for a Facebook Page asset, Instagram
@@ -71,6 +71,27 @@ app**, each with a System-user access token: Facebook asks for a Facebook Page a
    `/me/assigned_instagram_accounts` and the `instagram_basic` permission; for Facebook check
    `/me/assigned_pages` and that the client assigned a Page to the system user in their
    business portfolio (an empty list is a sharing problem, not a token problem).
+
+### TikTok
+
+TikTok is a separate developer app with its own Login Kit OAuth flow (PKCE). It shares nothing
+with the Meta app above: its own credentials, authorize host and token endpoint.
+
+1. developers.tiktok.com → **Manage apps → Connect an app**. Add the **Login Kit** product, and
+   **Content Posting API** when publishing is switched on.
+2. Register the redirect URI `https://api.kinsopa.com/v1/oauth/tiktok/callback` (plus
+   `http://localhost:8787/v1/oauth/tiktok/callback` for local work) and the scopes
+   `user.info.basic`, `video.publish`, `video.upload`.
+3. Set on the API: `TIKTOK_CLIENT_KEY` and `TIKTOK_CLIENT_SECRET` — TikTok's names for the app's
+   client id and client secret. Until both are present TikTok shows "Not available" on
+   Connections, with the missing variable names shown to workspace owners.
+4. A TikTok access token lives 24 hours and the refresh token is **rotated on every refresh**, so
+   the stored bundle keeps `refreshToken` and `refreshExpiresAt` and `refreshTikTokToken()` must
+   persist the new pair. A refresh TikTok refuses marks the account `reconnect_needed`.
+5. If the callback logs `[oauth] connect failed` with `step: 'token exchange'`, TikTok rejected
+   the exchange: `provider.code` of `invalid_grant` means the code was already used or has
+   expired, or the redirect URI differs from the registered one. A `code_verifier` mismatch
+   reports the same way, so check that the state row survived and was claimed once.
 
 ## Web (Cloudflare)
 

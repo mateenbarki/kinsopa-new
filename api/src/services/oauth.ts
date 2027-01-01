@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { and, eq, gt, isNull } from 'drizzle-orm';
 import { PLATFORM_CAPABILITIES, platformAvailability } from '@kinsopa/shared';
 import { db } from '../db/client.js';
@@ -26,6 +27,11 @@ import { recordAudit } from './audit.js';
  * Both paths share the state row, the encrypted storage and the redirect
  * handling; the authorize URL, the token exchange and the identity lookup
  * differ, and neither platform reads the other's configuration.
+ *
+ * TikTok is a third, unrelated provider: its own Login Kit app credentials, its
+ * own authorize host, a PKCE challenge on the state row and a rotating refresh
+ * token. It shares the state row, the encrypted storage and the redirect
+ * handling with the Meta flows and nothing else.
  */
 
 /** The Facebook Login for Business dialog both Meta flows open. */
@@ -51,7 +57,18 @@ const INSTAGRAM_LOGIN_TYPE = 'instagram-unified';
 /** Marks a token bundle that is a Facebook Pages SUAT, not an Instagram one. */
 const FACEBOOK_LOGIN_TYPE = 'facebook-unified';
 
-export const OAUTH_PLATFORMS = ['facebook', 'instagram'] as const;
+/**
+ * TikTok Login Kit. Its own authorize host, its own token endpoint and its own
+ * identity API: nothing here is shared with the Meta flows above, and TikTok is
+ * the only platform of the three that issues a refresh token.
+ */
+const TIKTOK_AUTHORIZE_URL = 'https://www.tiktok.com/v2/auth/authorize/';
+const TIKTOK_TOKEN_URL = 'https://open.tiktokapis.com/v2/oauth/token/';
+const TIKTOK_USER_INFO_URL = 'https://open.tiktokapis.com/v2/user/info/';
+/** Marks a token bundle that holds a TikTok Login Kit token pair. */
+const TIKTOK_LOGIN_TYPE = 'tiktok-login-kit';
+
+export const OAUTH_PLATFORMS = ['facebook', 'instagram', 'tiktok'] as const;
 export type OAuthPlatform = (typeof OAUTH_PLATFORMS)[number];
 
 const STATE_TTL_MS = 10 * 60 * 1000;
@@ -81,6 +98,11 @@ function webUrl(path: string): string {
 function withQuery(path: string, params: Record<string, string>): string {
   const separator = path.includes('?') ? '&' : '?';
   return `${path}${separator}${new URLSearchParams(params).toString()}`;
+}
+
+/** S256 challenge for a PKCE verifier, as TikTok's Login Kit expects it. */
+function codeChallenge(verifier: string): string {
+  return createHash('sha256').update(verifier).digest('base64url');
 }
 
 /** Only an in-app path may be used as the return address after the provider. */
@@ -152,14 +174,34 @@ export async function startConnection(input: {
   const { clientId } = appCredentials(platform);
   const state = randomToken(32);
 
+  // TikTok Login Kit uses PKCE: the verifier is kept on the state row and sent
+  // with the code, so an intercepted code is useless on its own.
+  const codeVerifier = platform === 'tiktok' ? randomToken(48) : null;
+
   await db.insert(oauthStates).values({
     state,
     workspaceId: input.workspaceId,
     userId: input.userId,
     platform,
+    codeVerifier,
     redirectTo: safeRedirectTo(input.redirectTo),
     expiresAt: new Date(Date.now() + STATE_TTL_MS),
   });
+
+  if (platform === 'tiktok') {
+    // A comma-separated scope list on its own authorize host. `client_key` and
+    // `client_secret` are TikTok's names for the app credentials.
+    const tiktokParams = new URLSearchParams({
+      client_key: clientId,
+      scope: capabilities.scopes.join(','),
+      response_type: 'code',
+      redirect_uri: callbackUrl('tiktok'),
+      state,
+      code_challenge: codeChallenge(codeVerifier ?? ''),
+      code_challenge_method: 'S256',
+    });
+    return { authorizeUrl: `${TIKTOK_AUTHORIZE_URL}?${tiktokParams.toString()}` };
+  }
 
   const params = new URLSearchParams({
     client_id: clientId,
@@ -168,7 +210,7 @@ export async function startConnection(input: {
     response_type: 'code',
   });
 
-  let authorizeUrl = FACEBOOK_DIALOG_URL;
+  const authorizeUrl = FACEBOOK_DIALOG_URL;
   if (platform === 'instagram') {
     // Unified Login asks for the permissions in the App Dashboard configuration,
     // so it sends config_id instead of scope. prompt=login keeps both the
@@ -218,6 +260,9 @@ interface ResolvedAccount {
   accessToken: string;
   /** Null when the configuration issues a token that does not expire. */
   expiresAt: Date | null;
+  /** Only TikTok issues one; the Meta configurations hand back a single token. */
+  refreshToken?: string | null;
+  refreshExpiresAt?: Date | null;
   /** Provider ids the future adapter needs, stored on the account and in the bundle. */
   metadata: Record<string, string>;
 }
@@ -230,13 +275,18 @@ async function readJson(response: Response): Promise<unknown> {
   }
 }
 
-/** Meta's own error fields: the only part of a failed body that is ever logged. */
-interface GraphErrorFields {
-  code?: number;
+/**
+ * The provider's own error fields: the only part of a failed body that is ever
+ * logged. Meta numbers its codes, TikTok names them, so `code` accepts both.
+ */
+interface ProviderErrorFields {
+  code?: number | string;
   subcode?: number;
   type?: string;
   message?: string;
   traceId?: string;
+  /** TikTok's `log_id`, which its support asks for. */
+  logId?: string;
 }
 
 /** Which provider call failed, for the log line. */
@@ -249,14 +299,18 @@ type ProviderStep = 'token exchange' | 'account lookup';
 class ProviderError extends Error {
   readonly step: ProviderStep;
   readonly status: number | null;
-  readonly graph: GraphErrorFields | null;
+  readonly provider: ProviderErrorFields | null;
 
-  constructor(step: ProviderStep, status: number | null, graph: GraphErrorFields | null) {
-    super(graph?.message ? `${step} failed: ${graph.message}` : `${step} failed`);
+  constructor(
+    step: ProviderStep,
+    status: number | null,
+    provider: ProviderErrorFields | null,
+  ) {
+    super(provider?.message ? `${step} failed: ${provider.message}` : `${step} failed`);
     this.name = 'ProviderError';
     this.step = step;
     this.status = status;
-    this.graph = graph;
+    this.provider = provider;
   }
 }
 
@@ -290,6 +344,36 @@ async function readGraph(response: Response, step: ProviderStep): Promise<Record
             message: error.message,
             traceId: error.fbtrace_id,
           }
+        : null,
+    );
+  }
+
+  return body ?? {};
+}
+
+/**
+ * Reads a TikTok response. TikTok answers HTTP 200 with an `error` object whose
+ * `code` is `ok` on success, so the status alone cannot tell the two apart — an
+ * unchecked body here would look exactly like an empty profile.
+ */
+async function readTikTok(
+  response: Response,
+  step: ProviderStep,
+): Promise<Record<string, unknown>> {
+  const body = (await readJson(response)) as
+    | ({
+        error?: { code?: string; message?: string; log_id?: string };
+      } & Record<string, unknown>)
+    | null;
+
+  const error = body?.error;
+  const failed = !response.ok || (error?.code !== undefined && error.code !== 'ok');
+  if (failed) {
+    throw new ProviderError(
+      step,
+      response.status,
+      error
+        ? { code: error.code, message: error.message, logId: error.log_id }
         : null,
     );
   }
@@ -475,6 +559,125 @@ function resolveInstagramAccounts(input: {
     }));
 }
 
+/** TikTok's token pair, as its Login Kit returns it. */
+interface TikTokTokenResponse {
+  access_token?: string;
+  expires_in?: number;
+  refresh_token?: string;
+  refresh_expires_in?: number;
+  open_id?: string;
+  scope?: string;
+  token_type?: string;
+}
+
+/** The one TikTok account the token belongs to. */
+interface TikTokProfile {
+  open_id?: string;
+  union_id?: string;
+  display_name?: string;
+  avatar_url?: string;
+}
+
+interface TikTokGrant {
+  accessToken: string;
+  refreshToken: string | null;
+  expiresAt: Date | null;
+  refreshExpiresAt: Date | null;
+  openId: string;
+  scope: string;
+}
+
+/**
+ * TikTok Login Kit exchanges the code at its own endpoint, form-encoded, with the
+ * app's client key and client secret and the exact redirect URI the authorize
+ * request sent. The `code_verifier` from the state row completes the PKCE pair.
+ */
+async function exchangeTikTokCode(
+  code: string,
+  codeVerifier: string | null,
+): Promise<TikTokGrant> {
+  const { clientId, clientSecret } = appCredentials('tiktok');
+
+  const body = new URLSearchParams({
+    client_key: clientId,
+    client_secret: clientSecret,
+    code,
+    grant_type: 'authorization_code',
+    redirect_uri: callbackUrl('tiktok'),
+  });
+  if (codeVerifier) body.set('code_verifier', codeVerifier);
+
+  const token = (await readTikTok(
+    await fetch(TIKTOK_TOKEN_URL, {
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body,
+    }),
+    'token exchange',
+  )) as TikTokTokenResponse;
+
+  if (!token.access_token || !token.open_id) {
+    throw new ProviderError('token exchange', null, null);
+  }
+
+  const expiresIn = token.expires_in && token.expires_in > 0 ? token.expires_in : null;
+  const refreshExpiresIn =
+    token.refresh_expires_in && token.refresh_expires_in > 0 ? token.refresh_expires_in : null;
+
+  return {
+    accessToken: token.access_token,
+    refreshToken: token.refresh_token ?? null,
+    expiresAt: expiresIn ? new Date(Date.now() + expiresIn * 1000) : null,
+    refreshExpiresAt: refreshExpiresIn
+      ? new Date(Date.now() + refreshExpiresIn * 1000)
+      : null,
+    openId: token.open_id,
+    scope: token.scope ?? '',
+  };
+}
+
+/** The display name and avatar shown on the connection, straight from TikTok. */
+async function fetchTikTokProfile(accessToken: string): Promise<TikTokProfile> {
+  const url = `${TIKTOK_USER_INFO_URL}?${new URLSearchParams({
+    fields: 'open_id,union_id,avatar_url,display_name',
+  })}`;
+  const body = (await readTikTok(
+    await fetch(url, { headers: { authorization: `Bearer ${accessToken}` } }),
+    'account lookup',
+  )) as { data?: { user?: TikTokProfile } };
+
+  return body.data?.user ?? {};
+}
+
+/**
+ * One account per TikTok login: the `open_id` identifies it, and it is what the
+ * Content Posting API takes in the path of every publish call.
+ */
+function resolveTikTokAccount(input: {
+  grant: TikTokGrant;
+  profile: TikTokProfile;
+}): ResolvedAccount[] {
+  const openId = input.profile.open_id || input.grant.openId;
+  if (!openId) return [];
+
+  return [
+    {
+      externalId: openId,
+      displayName: input.profile.display_name?.trim() || 'TikTok',
+      avatarUrl: input.profile.avatar_url ?? null,
+      accessToken: input.grant.accessToken,
+      refreshToken: input.grant.refreshToken,
+      expiresAt: input.grant.expiresAt,
+      refreshExpiresAt: input.grant.refreshExpiresAt,
+      metadata: {
+        openId,
+        loginType: TIKTOK_LOGIN_TYPE,
+        ...(input.profile.union_id ? { unionId: input.profile.union_id } : {}),
+      },
+    },
+  ];
+}
+
 /** Upserts the account row and its encrypted token bundle. */
 async function storeAccounts(input: {
   workspaceId: string;
@@ -489,9 +692,9 @@ async function storeAccounts(input: {
       const sealed = seal(
         JSON.stringify({
           accessToken: account.accessToken,
-          refreshToken: null,
+          refreshToken: account.refreshToken ?? null,
           expiresAt: account.expiresAt?.toISOString() ?? null,
-          refreshExpiresAt: null,
+          refreshExpiresAt: account.refreshExpiresAt?.toISOString() ?? null,
           tokenType: 'bearer',
           scope: input.scope,
           extra: account.metadata,
@@ -562,7 +765,7 @@ async function storeAccounts(input: {
  */
 function scrub(text: string): string {
   return text.replace(
-    /(client_secret|access_token|fb_exchange_token|code)=[^&\s"']+/g,
+    /(client_secret|client_key|access_token|refresh_token|code_verifier|fb_exchange_token|code)=[^&\s"']+/g,
     '$1=[redacted]',
   );
 }
@@ -589,7 +792,7 @@ export async function completeConnection(input: {
       name: error instanceof Error ? error.name : 'unknown',
       message: error instanceof Error ? scrub(error.message) : String(error),
       ...(error instanceof ProviderError
-        ? { step: error.step, status: error.status, graph: error.graph }
+        ? { step: error.step, status: error.status, provider: error.provider }
         : {}),
       stack: error instanceof Error && error.stack ? scrub(error.stack) : undefined,
     });
@@ -652,6 +855,14 @@ async function runComplete(input: {
     });
     // The token carries every permission the App Dashboard configuration asks for.
     scope = PLATFORM_CAPABILITIES.instagram.scopes.join(' ');
+  } else if (platform === 'tiktok') {
+    // PKCE: the verifier stored on the state row is what proves this code was
+    // requested by us.
+    const grant = await exchangeTikTokCode(input.code, stateRow.codeVerifier);
+    const profile = await fetchTikTokProfile(grant.accessToken);
+    accounts = resolveTikTokAccount({ grant, profile });
+    // TikTok echoes the granted scopes back; the requested ones are the fallback.
+    scope = grant.scope || PLATFORM_CAPABILITIES.tiktok.scopes.join(',');
   } else {
     const grant = await exchangeFacebookCode(input.code);
     const assigned = await fetchFacebookPages(grant.accessToken);
@@ -857,6 +1068,114 @@ export async function refreshFacebookToken(
       ...bundle,
       accessToken: refreshed.access_token,
       expiresAt: expiresAt?.toISOString() ?? null,
+    }),
+  );
+
+  await db.transaction(async (tx) => {
+    await tx
+      .update(socialCredentials)
+      .set({ ...sealed, updatedAt: new Date() })
+      .where(eq(socialCredentials.socialAccountId, accountId));
+    await tx
+      .update(socialAccounts)
+      .set({
+        tokenExpiresAt: expiresAt,
+        status: 'connected',
+        lastCheckedAt: new Date(),
+        updatedAt: new Date(),
+      })
+      .where(eq(socialAccounts.id, accountId));
+  });
+
+  return { expiresAt };
+}
+
+/**
+ * Re-issues a stored TikTok token. A TikTok access token lives 24 hours, so this
+ * is the only thing keeping a connected account usable, and TikTok rotates the
+ * refresh token on every call: the new one is stored or the account breaks.
+ * Returns the new expiry, or null when the account has to be connected again.
+ */
+export async function refreshTikTokToken(
+  accountId: string,
+): Promise<{ expiresAt: Date | null } | null> {
+  const [row] = await db
+    .select({
+      platform: socialAccounts.platform,
+      ciphertext: socialCredentials.ciphertext,
+      iv: socialCredentials.iv,
+      authTag: socialCredentials.authTag,
+      keyVersion: socialCredentials.keyVersion,
+    })
+    .from(socialAccounts)
+    .innerJoin(socialCredentials, eq(socialCredentials.socialAccountId, socialAccounts.id))
+    .where(eq(socialAccounts.id, accountId));
+
+  if (!row || row.platform !== 'tiktok') return null;
+
+  const bundle = JSON.parse(
+    open({
+      ciphertext: row.ciphertext,
+      iv: row.iv,
+      authTag: row.authTag,
+      keyVersion: row.keyVersion,
+    }),
+  ) as {
+    accessToken?: string;
+    refreshToken?: string;
+    refreshExpiresAt?: string | null;
+    extra?: Record<string, string>;
+  } & Record<string, unknown>;
+
+  if (!bundle.refreshToken || bundle.extra?.loginType !== TIKTOK_LOGIN_TYPE) return null;
+
+  const { clientId, clientSecret } = appCredentials('tiktok');
+  const response = await fetch(TIKTOK_TOKEN_URL, {
+    method: 'POST',
+    headers: { 'content-type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({
+      client_key: clientId,
+      client_secret: clientSecret,
+      grant_type: 'refresh_token',
+      refresh_token: bundle.refreshToken,
+    }),
+  });
+  // Read without throwing: a refused refresh marks the account for reconnection
+  // instead of failing the caller.
+  const refreshed = (await readJson(response)) as
+    | (TikTokTokenResponse & { error?: { code?: string } })
+    | null;
+  const refused =
+    !response.ok ||
+    !refreshed?.access_token ||
+    (refreshed.error?.code !== undefined && refreshed.error.code !== 'ok');
+
+  if (refused) {
+    // The refresh token is expired, revoked or already rotated: the user has to
+    // sign in to TikTok again.
+    await db
+      .update(socialAccounts)
+      .set({ status: 'reconnect_needed', lastCheckedAt: new Date(), updatedAt: new Date() })
+      .where(eq(socialAccounts.id, accountId));
+    return null;
+  }
+
+  const expiresIn = refreshed.expires_in && refreshed.expires_in > 0 ? refreshed.expires_in : null;
+  const expiresAt = expiresIn ? new Date(Date.now() + expiresIn * 1000) : null;
+  const refreshExpiresIn =
+    refreshed.refresh_expires_in && refreshed.refresh_expires_in > 0
+      ? refreshed.refresh_expires_in
+      : null;
+  const sealed = seal(
+    JSON.stringify({
+      ...bundle,
+      accessToken: refreshed.access_token,
+      // Rotated on every refresh: keep the new one, never the old value.
+      refreshToken: refreshed.refresh_token ?? bundle.refreshToken,
+      expiresAt: expiresAt?.toISOString() ?? null,
+      refreshExpiresAt: refreshExpiresIn
+        ? new Date(Date.now() + refreshExpiresIn * 1000).toISOString()
+        : (bundle.refreshExpiresAt ?? null),
     }),
   );
 
