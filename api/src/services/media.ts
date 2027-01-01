@@ -1,24 +1,23 @@
 /**
  * The media service: the only module the rest of the API talks to.
  *
- * Uploads arrive in parts, are staged on local disk, joined into one original and
- * streamed into the media store (Cloudflare R2) — once. ffprobe then decides what
- * the file really is (the extension and the client's `content-type` are never
- * trusted) and the row is marked ready with real dimensions. Local disk holds
- * nothing durable: the staging copy is removed as soon as the object is stored,
- * and a render is written to scratch space, uploaded, and thrown away.
+ * An upload is an R2 multipart upload from its first byte: each part the browser
+ * sends is relayed into the bucket as it arrives, and completion assembles the
+ * object. Nothing is staged under a media directory on this host, so the API
+ * needs no writable data volume. Once the object exists, a scratch copy is read
+ * by ffprobe — which decides what the file really is, never the extension or the
+ * client's `content-type` — and the row is marked ready with real dimensions.
+ * The scratch copy is deleted immediately; the bucket stays the only copy.
  *
  * Renders are produced per platform *shape* and cached in `media_renders`, so one
  * upload is converted once per shape, not once per destination: Instagram,
  * Facebook and Threads ask for the same JPEG and get the same object.
  *
- * Nothing here reads a whole video into memory: parts are bounded Buffers, the
- * join is a stream copy, and the store streams in and out.
+ * Nothing here holds a whole video in memory: a part is the bounded Buffer the
+ * route already received, and everything else streams.
  */
 
-import { once } from 'node:events';
-import { createReadStream, createWriteStream } from 'node:fs';
-import { mkdir, mkdtemp, rm, stat, unlink, writeFile } from 'node:fs/promises';
+import { mkdtemp, rm, stat } from 'node:fs/promises';
 import path from 'node:path';
 import type { Readable } from 'node:stream';
 import { randomUUID } from 'node:crypto';
@@ -35,13 +34,7 @@ import { db } from '../db/client.js';
 import { env } from '../env.js';
 import { mediaAssets, mediaRenders } from '../db/schema.js';
 import { ApiError, badRequest, notFound } from '../lib/errors.js';
-import {
-  assetDir,
-  extensionForMime,
-  originalPath,
-  partPath,
-  renderProfileKey,
-} from '../media/paths.js';
+import { extensionForMime, renderProfileKey, scratchRoot } from '../media/paths.js';
 import { assertProbeMatchesDeclaration, probeMedia } from '../media/probe.js';
 import { renderImage, renderVideo, type RatioMode } from '../media/process.js';
 import { mediaPublicUrl, partUploadUrl, requirePartToken } from '../media/sign.js';
@@ -52,8 +45,8 @@ import {
   originalObjectKey,
   publishingMediaStore,
   renderObjectKey,
+  type MultipartPart,
 } from '../media/storage.js';
-import { scrub } from '../publish/adapters/http.js';
 import { deleteAssetObjects, holdObjectForJob, tempObjectUsable } from '../publish/media-lifecycle.js';
 
 const MB = 1024 * 1024;
@@ -69,9 +62,16 @@ export type MediaRenderRow = typeof mediaRenders.$inferSelect;
 
 export type MediaKind = 'image' | 'video';
 
+/**
+ * S3 and R2 reject a multipart part smaller than 5 MB, except the last one. The
+ * configured part size is raised to that floor so a small UPLOAD_PART_MB cannot
+ * produce an upload that fails only at completion.
+ */
+const MIN_MULTIPART_PART_MB = 5;
+
 /** Bytes per upload part, from UPLOAD_PART_MB. */
 export function partSizeBytes(): number {
-  return env.UPLOAD_PART_MB * MB;
+  return Math.max(env.UPLOAD_PART_MB, MIN_MULTIPART_PART_MB) * MB;
 }
 
 export function maxUploadBytes(): number {
@@ -156,9 +156,27 @@ export function toAssetDTO(row: MediaAssetRow): MediaAssetDTO {
   };
 }
 
+/** The multipart upload behind an asset, kept on the row so a retry can resume it. */
+interface UploadState {
+  uploadId: string;
+  parts: Record<string, { etag: string; size: number }>;
+}
+
+function uploadStateOf(row: { metadata: unknown }): UploadState {
+  const metadata = (row.metadata ?? {}) as { uploadId?: unknown; parts?: unknown };
+  return {
+    uploadId: typeof metadata.uploadId === 'string' ? metadata.uploadId : '',
+    parts:
+      metadata.parts && typeof metadata.parts === 'object'
+        ? (metadata.parts as Record<string, { etag: string; size: number }>)
+        : {},
+  };
+}
+
 /**
- * Starts a resumable upload: one row in `uploading`, one directory for the
- * parts, and one signed URL per part. The browser slices the file itself.
+ * Starts a resumable upload: one row in `uploading`, one R2 multipart upload, and
+ * one signed URL per part. The browser slices the file itself and every part is
+ * relayed straight into the bucket, so no staging file is written on this host.
  */
 export async function createUploadSession(input: {
   workspaceId: string;
@@ -193,21 +211,31 @@ export async function createUploadSession(input: {
   }
 
   const assetId = randomUUID();
-  const dir = assetDir(input.workspaceId, assetId);
-  await mkdir(dir, { recursive: true });
+  const storageKey = originalObjectKey(input.workspaceId, assetId);
+  // No bucket, no upload: this throws a 503 naming the missing R2 variables
+  // instead of keeping the parts on this host's disk.
+  const store = mediaStore();
+  const uploadId = await store.createMultipartUpload({ key: storageKey, mime });
 
-  await db.insert(mediaAssets).values({
-    id: assetId,
-    workspaceId: input.workspaceId,
-    userId: input.userId,
-    kind: input.kind,
-    fileName: sanitizeFileName(input.fileName),
-    mime,
-    sizeBytes: input.sizeBytes,
-    storageKey: originalObjectKey(input.workspaceId, assetId),
-    status: 'uploading',
-    metadata: { partSize, partCount, declaredMime: mime },
-  });
+  try {
+    await db.insert(mediaAssets).values({
+      id: assetId,
+      workspaceId: input.workspaceId,
+      userId: input.userId,
+      kind: input.kind,
+      fileName: sanitizeFileName(input.fileName),
+      mime,
+      sizeBytes: input.sizeBytes,
+      storageKey,
+      status: 'uploading',
+      metadata: { partSize, partCount, declaredMime: mime, uploadId, parts: {} },
+    });
+  } catch (error) {
+    // The row is what resumes the upload; without it the multipart upload cannot
+    // be completed, so its parts are abandoned rather than left in the bucket.
+    await store.abortMultipartUpload({ key: storageKey, uploadId }).catch(() => {});
+    throw error;
+  }
 
   return {
     assetId,
@@ -241,7 +269,7 @@ export async function appendPart(input: { token: string; body: Buffer }): Promis
     throw badRequest('That part was empty.');
   }
   if (input.body.length > partSize) {
-    throw badRequest(`Each part must be ${env.UPLOAD_PART_MB} MB or less.`);
+    throw badRequest(`Each part must be ${formatBytes(partSize)} or less.`);
   }
   if (claims.part < partCount && input.body.length !== partSize) {
     throw badRequest(
@@ -249,86 +277,36 @@ export async function appendPart(input: { token: string; body: Buffer }): Promis
     );
   }
 
-  const target = partPath(row.workspaceId, row.id, claims.part);
-  // A retried PUT with the same bytes is not an error; keep the first copy.
-  try {
-    const existing = await stat(target);
-    if (existing.size === input.body.length) return;
-  } catch {
-    // Not written yet.
-  }
+  const state = uploadStateOf(row);
+  if (!state.uploadId) throw badRequest('That upload expired. Start a new upload.');
+  // A retried PUT of a part that is already stored is not an error.
+  const stored = state.parts[String(claims.part)];
+  if (stored && stored.size === input.body.length) return;
 
-  await mkdir(assetDir(row.workspaceId, row.id), { recursive: true });
-  await writeFile(target, input.body);
-}
-
-/** Streams the parts, in order, into the original file. Never buffers a video. */
-async function joinParts(dir: string, target: string, partCount: number): Promise<void> {
-  for (let part = 1; part <= partCount; part += 1) {
-    const info = await stat(path.join(dir, `part-${part}`)).catch(() => null);
-    if (!info || info.size === 0) {
-      throw badRequest(`Part ${part} of that upload has not arrived yet.`);
-    }
-  }
-
-  const out = createWriteStream(target, { flags: 'w' });
-  let writeError: Error | null = null;
-  out.on('error', (error: Error) => {
-    writeError = error;
+  const etag = await mediaStore().uploadPart({
+    key: row.storageKey,
+    uploadId: state.uploadId,
+    partNumber: claims.part,
+    body: input.body,
   });
+  countClassA(input.body.length);
 
-  try {
-    for (let part = 1; part <= partCount; part += 1) {
-      const input = createReadStream(path.join(dir, `part-${part}`));
-      for await (const chunk of input) {
-        if (writeError) throw writeError;
-        if (!out.write(chunk as Buffer)) await once(out, 'drain');
-      }
-    }
-    out.end();
-    await once(out, 'finish');
-    if (writeError) throw writeError;
-  } finally {
-    out.destroy();
-  }
-}
-
-async function removeParts(dir: string, partCount: number): Promise<void> {
-  for (let part = 1; part <= partCount; part += 1) {
-    await unlink(path.join(dir, `part-${part}`)).catch(() => {});
-  }
+  // Written with jsonb_set rather than a read-modify-write: parts can arrive
+  // concurrently, and a lost ETag would make the upload impossible to complete.
+  await db
+    .update(mediaAssets)
+    .set({
+      metadata: sql`jsonb_set(coalesce(${mediaAssets.metadata}, '{}'::jsonb), array['parts', ${String(claims.part)}], ${JSON.stringify({ etag, size: input.body.length })}::jsonb, true)`,
+      updatedAt: new Date(),
+    })
+    .where(eq(mediaAssets.id, row.id));
 }
 
 /**
- * Streams a staged file into the media store. One user-safe message either way:
- * a bucket that is unreachable is our problem, not something to explain with an
- * S3 error string.
- */
-async function storeOriginal(input: {
-  key: string;
-  filePath: string;
-  mime: string;
-  sizeBytes: number;
-}): Promise<void> {
-  try {
-    await mediaStore().putFile(input);
-    countClassA(input.sizeBytes);
-  } catch (error) {
-    console.error('[media] storing the upload failed', {
-      message: scrub(error instanceof Error ? error.message : 'unknown error'),
-    });
-    throw new ApiError(
-      503,
-      'media_storage_unavailable',
-      'That file could not be stored. Try again in a moment.',
-    );
-  }
-}
-
-/**
- * Joins the parts, then asks ffprobe what the file actually is. The real MIME
- * type, dimensions, duration and codecs replace what the client claimed. A size
- * that differs from the declared size — by even one byte — is refused.
+ * Completes the multipart upload, then asks ffprobe what the file actually is.
+ * The real MIME type, dimensions, duration and codecs replace what the client
+ * claimed. A size that differs from the declared size — by even one byte — is
+ * refused, and the object is removed so nothing broken stays in the bucket.
  */
 export async function completeUpload(input: {
   workspaceId: string;
@@ -342,68 +320,99 @@ export async function completeUpload(input: {
     );
   }
 
+  const store = mediaStore();
   const partSize = partSizeBytes();
   const partCount = partCountFor(row.sizeBytes, partSize);
-  const dir = assetDir(row.workspaceId, row.id);
-  const target = originalPath(row.workspaceId, row.id);
+  const state = uploadStateOf(row);
+  if (!state.uploadId) throw badRequest('That upload expired. Start a new upload.');
 
-  await mkdir(dir, { recursive: true });
   // Missing parts leave the session resumable; nothing is marked failed yet.
-  await joinParts(dir, target, partCount);
+  const parts: MultipartPart[] = [];
+  for (let part = 1; part <= partCount; part += 1) {
+    const stored = state.parts[String(part)];
+    if (!stored) throw badRequest(`Part ${part} of that upload has not arrived yet.`);
+    parts.push({ partNumber: part, etag: stored.etag });
+  }
 
+  let completed = false;
   try {
-    const info = await stat(target);
-    if (info.size !== row.sizeBytes) {
-      throw badRequest(
-        `That upload is ${info.size.toLocaleString('en-US')} bytes, but the file is ${row.sizeBytes.toLocaleString('en-US')} bytes. Upload it again.`,
-      );
-    }
-
-    const probe = assertProbeMatchesDeclaration(await probeMedia(target), row.mime);
-
-    // The original is streamed into the media store before the row is marked
-    // ready: a row that says "ready" always points at bytes that exist, and an
-    // interrupted upload is a row that still says "uploading" and is swept later.
-    await storeOriginal({
+    await store.completeMultipartUpload({
       key: row.storageKey,
-      filePath: target,
-      mime: probe.mimeType,
-      sizeBytes: info.size,
+      uploadId: state.uploadId,
+      parts,
     });
+    completed = true;
+    countClassA(row.sizeBytes);
 
-    const updated = await db
-      .update(mediaAssets)
-      .set({
-        kind: probe.kind,
-        mime: probe.mimeType,
-        width: probe.width,
-        height: probe.height,
-        durationSec: probe.durationSec,
-        videoCodec: probe.videoCodec,
-        audioCodec: probe.audioCodec,
-        status: 'ready',
-        errorMessage: null,
-        updatedAt: new Date(),
-      })
-      .where(eq(mediaAssets.id, row.id))
-      .returning();
+    // ffprobe reads a file, so the object is fetched into scratch space. The
+    // bucket stays the only copy: the row says "ready" only once these bytes
+    // have been read, and the scratch directory is removed either way.
+    const scratch = await mkdtemp(path.join(scratchRoot(), 'upload-'));
+    try {
+      const filePath = path.join(scratch, 'original');
+      const found = await store.downloadToFile(row.storageKey, filePath);
+      if (!found) {
+        throw new ApiError(
+          503,
+          'media_storage_unavailable',
+          'That file could not be read back from storage. Try again in a moment.',
+        );
+      }
+      countClassB();
 
-    await removeParts(dir, partCount);
-    // The store is now the only copy of the original; the staging file is not
-    // a second source of truth and would only drift from it.
-    await rm(target, { force: true });
-    const ready = updated[0];
-    if (!ready) throw new ApiError(500, 'internal_error', 'Something went wrong.');
-    return toAssetDTO(ready);
+      const info = await stat(filePath);
+      if (info.size !== row.sizeBytes) {
+        throw badRequest(
+          `That upload is ${info.size.toLocaleString('en-US')} bytes, but the file is ${row.sizeBytes.toLocaleString('en-US')} bytes. Upload it again.`,
+        );
+      }
+
+      const probe = assertProbeMatchesDeclaration(await probeMedia(filePath), row.mime);
+
+      const updated = await db
+        .update(mediaAssets)
+        .set({
+          kind: probe.kind,
+          mime: probe.mimeType,
+          width: probe.width,
+          height: probe.height,
+          durationSec: probe.durationSec,
+          videoCodec: probe.videoCodec,
+          audioCodec: probe.audioCodec,
+          status: 'ready',
+          errorMessage: null,
+          updatedAt: new Date(),
+          // The upload is finished: its id and part list are no longer needed.
+          metadata: sql`(coalesce(${mediaAssets.metadata}, '{}'::jsonb) - 'uploadId' - 'parts')`,
+        })
+        .where(eq(mediaAssets.id, row.id))
+        .returning();
+
+      const ready = updated[0];
+      if (!ready) throw new ApiError(500, 'internal_error', 'Something went wrong.');
+      return toAssetDTO(ready);
+    } finally {
+      await rm(scratch, { recursive: true, force: true });
+    }
   } catch (error) {
     const message =
       error instanceof ApiError ? error.message : 'That file could not be read. Try another file.';
     await db
       .update(mediaAssets)
-      .set({ status: 'failed', errorMessage: message, updatedAt: new Date() })
+      .set({
+        status: 'failed',
+        errorMessage: message,
+        updatedAt: new Date(),
+        metadata: sql`(coalesce(${mediaAssets.metadata}, '{}'::jsonb) - 'uploadId' - 'parts')`,
+      })
       .where(eq(mediaAssets.id, row.id));
-    // Nothing here can be retried: the parts and the broken original go away.
-    await rm(dir, { recursive: true, force: true });
+    // Nothing here can be retried: the assembled object, or the half-finished
+    // upload with its parts, goes away instead of sitting in the bucket.
+    if (completed) {
+      await store.deleteObject(row.storageKey).catch(() => {});
+    } else {
+      await store.abortMultipartUpload({ key: row.storageKey, uploadId: state.uploadId }).catch(() => {});
+    }
     throw error instanceof ApiError
       ? error
       : new ApiError(422, 'media_processing_failed', message);
@@ -443,7 +452,12 @@ export async function deleteAsset(workspaceId: string, assetId: string): Promise
   const deleted = await db
     .delete(mediaAssets)
     .where(and(eq(mediaAssets.id, assetId), eq(mediaAssets.workspaceId, workspaceId)))
-    .returning({ id: mediaAssets.id, storageKey: mediaAssets.storageKey });
+    .returning({
+      id: mediaAssets.id,
+      storageKey: mediaAssets.storageKey,
+      status: mediaAssets.status,
+      metadata: mediaAssets.metadata,
+    });
   const removed = deleted[0];
   if (!removed) throw notFound('Media not found.');
 
@@ -451,7 +465,17 @@ export async function deleteAsset(workspaceId: string, assetId: string): Promise
   // store's delete is idempotent, so a half-finished cleanup is safe to repeat.
   await deleteAssetObjects({ assetId, originalKey: removed.storageKey });
   await db.delete(mediaRenders).where(eq(mediaRenders.assetId, assetId));
-  await rm(assetDir(workspaceId, assetId), { recursive: true, force: true });
+
+  // An upload that never completed left a multipart upload behind: abandon it so
+  // its parts do not sit in the bucket until the lifecycle rule sweeps them.
+  if (removed.status === 'uploading') {
+    const state = uploadStateOf(removed);
+    if (state.uploadId) {
+      await mediaStore()
+        .abortMultipartUpload({ key: removed.storageKey, uploadId: state.uploadId })
+        .catch(() => {});
+    }
+  }
 }
 
 /** The stored object behind one asset: the original, or one of its renders. */
@@ -696,18 +720,14 @@ export async function mediaFactsFor(assetIds: string[]): Promise<Map<string, Ass
   return facts;
 }
 
-/** Removes the local staging directory of an upload. The store is handled separately. */
-async function deleteAssetFiles(workspaceId: string, assetId: string): Promise<void> {
-  await rm(assetDir(workspaceId, assetId), { recursive: true, force: true });
-}
-
 /**
  * Removes what nothing needs any more:
  *
- *  - uploads that never completed (status `uploading`, older than 24 h);
+ *  - uploads that never completed (status `uploading`, older than 24 h), whose
+ *    multipart upload is abandoned so its parts leave the bucket with the row;
  *  - ready assets no post variant points at, older than MEDIA_RETENTION_HOURS.
  *
- * Rows and files both go, so the store cannot grow without bound.
+ * Rows and objects both go, so the store cannot grow without bound.
  */
 export async function cleanupUnreferencedAssets(): Promise<number> {
   const abandonedCutoff = new Date(Date.now() - ABANDONED_UPLOAD_HOURS * 60 * 60 * 1000);
@@ -717,6 +737,8 @@ export async function cleanupUnreferencedAssets(): Promise<number> {
       id: mediaAssets.id,
       workspaceId: mediaAssets.workspaceId,
       storageKey: mediaAssets.storageKey,
+      status: mediaAssets.status,
+      metadata: mediaAssets.metadata,
     })
     .from(mediaAssets)
     .where(and(eq(mediaAssets.status, 'uploading'), lt(mediaAssets.createdAt, abandonedCutoff)));
@@ -742,6 +764,8 @@ export async function cleanupUnreferencedAssets(): Promise<number> {
       id: row.id,
       workspaceId: row.workspace_id,
       storageKey: row.storage_key,
+      status: 'ready' as const,
+      metadata: null as unknown,
     })),
   ];
   if (targets.length === 0) return 0;
@@ -749,7 +773,14 @@ export async function cleanupUnreferencedAssets(): Promise<number> {
   const ids = targets.map((row) => row.id);
   await db.delete(mediaAssets).where(inArray(mediaAssets.id, ids));
   for (const target of targets) {
-    await deleteAssetFiles(target.workspaceId, target.id);
+    if (target.status === 'uploading') {
+      const state = uploadStateOf(target);
+      if (state.uploadId) {
+        await mediaStore()
+          .abortMultipartUpload({ key: target.storageKey, uploadId: state.uploadId })
+          .catch(() => {});
+      }
+    }
     // The stored original and every temporary render of it go too; both deletes
     // are idempotent, so a failure here is retried by the next sweep.
     await deleteAssetObjects({ assetId: target.id, originalKey: target.storageKey });

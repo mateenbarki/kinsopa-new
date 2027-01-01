@@ -26,6 +26,16 @@ const envSchema = z.object({
 
   DATABASE_URL: z.string().min(1, 'DATABASE_URL is required.'),
   DATABASE_POOL_MAX: z.coerce.number().int().min(1).max(50).default(10),
+  /**
+   * Applies pending migrations before the API starts serving. On by default: a
+   * deploy whose one-off migration job was skipped used to leave the API querying
+   * columns its database did not have yet. Set to 0 when the release pipeline
+   * runs `db:migrate` itself and the API must never touch the schema.
+   */
+  AUTO_MIGRATE: z
+    .enum(['0', '1'])
+    .default('1')
+    .transform((value) => value === '1'),
 
   /** Origins allowed to call the API. Never a wildcard. */
   WEB_ORIGIN: csv,
@@ -49,10 +59,7 @@ const envSchema = z.object({
 
   MAX_UPLOAD_MB: z.coerce.number().int().min(1).max(2048).default(250),
   MEDIA_TMP_DIR: optionalString.transform((value) => value ?? '/tmp/kinsopa-media'),
-  MIN_FREE_DISK_MB: z.coerce.number().int().min(0).default(512),
 
-  /** Where uploaded originals and processed renders are stored. */
-  MEDIA_DIR: optionalString.transform((value) => value ?? '/data/media'),
   /**
    * Public base for signed media links, e.g. `https://app.kinsopa.com/api`. The
    * providers fetch media from here, so it must be reachable from the internet.
@@ -64,9 +71,9 @@ const envSchema = z.object({
   UPLOAD_PART_MB: z.coerce.number().int().min(1).max(64).default(8),
 
   /**
-   * Cloudflare R2: the temporary publishing media store. Credentials live here
-   * and nowhere else. When any of them is missing the API keeps working with a
-   * local staging store and says so, so a fresh checkout still boots.
+   * Cloudflare R2: the only media store. Credentials live here and nowhere else.
+   * When any of them is missing the API still boots, but every upload and publish
+   * answers 503 `media_storage_unavailable` — there is no local disk fallback.
    */
   R2_ACCOUNT_ID: optionalString,
   R2_ACCESS_KEY_ID: optionalString,

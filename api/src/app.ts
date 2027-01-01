@@ -5,6 +5,7 @@ import rateLimit from '@fastify/rate-limit';
 import { ZodError, z } from 'zod';
 import { allowedOrigins, env, r2Config } from './env.js';
 import { mediaStorageBackend } from './media/storage.js';
+import { describeDatabaseError, isSchemaProblem } from './db/errors.js';
 import { ApiError, notFound, sendError } from './lib/errors.js';
 import { authPlugin, defaultUserIdResolver, type UserIdResolver } from './plugins/auth.js';
 import { healthRoutes } from './routes/health.js';
@@ -123,7 +124,23 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
       return sendError(reply, new ApiError(error.statusCode, 'bad_request', error.message));
     }
 
-    request.log.error({ err: { message: error.message, name: error.name } }, 'unhandled error');
+    // A failed query is logged with the SQLSTATE and the column, table or
+    // constraint it names: without them the production log is only a query.
+    const database = describeDatabaseError(error);
+    request.log.error(
+      { err: { message: error.message, name: error.name, ...database } },
+      'unhandled error',
+    );
+    if (isSchemaProblem(database)) {
+      return sendError(
+        reply,
+        new ApiError(
+          503,
+          'database_unavailable',
+          'The server cannot read its database right now. Please try again in a moment.',
+        ),
+      );
+    }
     return sendError(reply, new ApiError(500, 'internal_error', 'Something went wrong.'));
   });
 
@@ -141,15 +158,15 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
   await app.register(oauthRoutes);
   await app.register(invitationRoutes);
 
-  // Media storage is the one integration whose absence changes where user files
-  // live, so it is stated once, plainly, at startup.
+  // Media storage is the one integration whose absence stops uploads entirely, so
+  // it is stated once, plainly, at startup.
   if (r2Config) {
-    app.log.info({ backend: mediaStorageBackend() }, 'publishing media storage ready');
+    app.log.info({ backend: mediaStorageBackend() }, 'media storage ready');
   } else {
     app.log.warn(
-      'R2 is not configured: uploaded originals are kept under MEDIA_DIR on this host and ' +
-        'publishing is unavailable. Set R2_ACCOUNT_ID, R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY ' +
-        'and R2_BUCKET_NAME to store media in Cloudflare R2.',
+      'R2 is not configured: media uploads and publishing are unavailable. Set ' +
+        'R2_ACCOUNT_ID, R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY and R2_BUCKET_NAME to store ' +
+        'media in Cloudflare R2.',
     );
   }
 

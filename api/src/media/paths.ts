@@ -1,37 +1,15 @@
 /**
- * Where an upload is *staged*, and how a render is identified.
+ * How a render is identified, and the scratch space a probe or an encoder uses.
  *
  * The stored media itself lives in the media store (Cloudflare R2, see
- * `storage.ts`). Local disk is only a landing zone: the resumable parts of an
- * upload, the joined original until it is streamed into the store, and the
- * scratch file ffmpeg writes while it renders. Everything here is temporary and
- * removed as soon as the object is stored.
- *
- *   <MEDIA_DIR>/assets/<workspaceId>/<assetId>/original      the joined upload
- *   <MEDIA_DIR>/assets/<workspaceId>/<assetId>/part-<N>      resumable upload parts
+ * `storage.ts`). An upload is never staged on this host: its parts go into an R2
+ * multipart upload as they arrive. Local disk is only ever scratch — the copy
+ * ffprobe reads after an upload completes, and the file ffmpeg writes while it
+ * renders — and it lives under `MEDIA_TMP_DIR` (the OS temp directory), not a
+ * data volume.
  */
 
-import path from 'node:path';
 import { env } from '../env.js';
-
-/** Absolute staging root. Read lazily so tests can set MEDIA_DIR before importing. */
-export function mediaRoot(): string {
-  return path.resolve(env.MEDIA_DIR);
-}
-
-export function assetDir(workspaceId: string, assetId: string): string {
-  return path.join(mediaRoot(), 'assets', workspaceId, assetId);
-}
-
-/** The original exactly as uploaded (after the parts are joined), before it is stored. */
-export function originalPath(workspaceId: string, assetId: string): string {
-  return path.join(assetDir(workspaceId, assetId), 'original');
-}
-
-/** One part of a resumable upload, written as it arrives. */
-export function partPath(workspaceId: string, assetId: string, part: number): string {
-  return path.join(assetDir(workspaceId, assetId), `part-${part}`);
-}
 
 /**
  * A profile string like `instagram:image:feed` is a database key, not a file
@@ -44,6 +22,11 @@ export function safeProfile(profile: string): string {
     .replace(/^-+|-+$/g, '')
     .slice(0, 100);
   return token.length > 0 ? token : 'default';
+}
+
+/** Absolute scratch root. Read lazily so tests can set MEDIA_TMP_DIR first. */
+export function scratchRoot(): string {
+  return env.MEDIA_TMP_DIR;
 }
 
 const MIME_EXTENSIONS: Record<string, string> = {

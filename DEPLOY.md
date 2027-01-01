@@ -16,11 +16,23 @@ Create a PostgreSQL 16 database (a Northflank add-on works) and keep its connect
    `API_PUBLIC_URL=https://api.kinsopa.com`, `CLERK_SECRET_KEY`,
    `CLERK_WEBHOOK_SECRET`, `TOKEN_ENCRYPTION_KEY`, optionally `CLERK_JWT_KEY`, and the four
    media-storage values `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`,
-   `R2_BUCKET_NAME` — without them publishing media has no store and every publish fails with
-   `Publishing media storage is not configured on this server.` See
-   `docs/integrations/r2-media-storage.md`.
+   `R2_BUCKET_NAME` — without them publishing media has no store and every upload and publish
+   fails with `503 media_storage_unavailable`. Optionally `R2_ENDPOINT` (defaults to
+   `https://<R2_ACCOUNT_ID>.r2.cloudflarestorage.com`) and `R2_PUBLIC_URL` (unused for temporary
+   media, which is private). See `docs/integrations/r2-media-storage.md`.
+   **No writable data volume is needed**: the API never creates `/data`. Media lives in R2;
+   `MEDIA_TMP_DIR` (default `/tmp/kinsopa-media`) is scratch space for `ffprobe`/`ffmpeg` only and
+   is emptied after each use.
 4. Before each release, run as a one-off job from the same image:
    `node dist/db/migrate.js && node dist/db/seed.js`
+
+   The API also applies pending migrations itself at startup (`AUTO_MIGRATE`, default `1`,
+   serialized with a PostgreSQL advisory lock), so a release whose one-off job was skipped can no
+   longer serve queries against a schema that is behind — which is what produced the
+   `column "scheduled_at" does not exist` failures on `GET /v1/workspaces/:id/posts`. Set
+   `AUTO_MIGRATE=0` if the release pipeline owns migrations and the API must never touch the
+   schema. Migrations are additive and tracked in `api/drizzle/meta`, so running them twice is a
+   no-op.
 
 ## Billing (Polar)
 

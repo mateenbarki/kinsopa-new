@@ -65,21 +65,26 @@ That yields the access key id and secret. The account id is on the R2 overview p
 | `MEDIA_SIGNED_URL_TTL_SECONDS` | no | presigned link lifetime, default `21600` (6 h) |
 | `R2_TEMP_RETENTION_HOURS` | no | default `24`; must match the lifecycle rule |
 | `R2_DELETE_MAX_ATTEMPTS` | no | default `8` |
-| `MEDIA_DIR` | no | local staging (parts, joined upload) and the fallback store for **uploaded originals only**; publishing media never lands here. Default `/data/media` |
-| `MEDIA_TMP_DIR` | no | ffmpeg scratch, default `/tmp/kinsopa-media` |
+| `MEDIA_TMP_DIR` | no | scratch space only (the copy ffprobe reads, ffmpeg output), default `/tmp/kinsopa-media` |
 
 Credentials belong in the API's secret store only, never in a file in the repository.
 
-With them missing the API still boots and keeps **uploaded originals** under `MEDIA_DIR`, and it
-logs a warning at startup. Publishing media does not fall back to that disk: a publish fails with
-`Publishing media storage is not configured on this server.` (`503 media_storage_unavailable`)
-before anything is rendered, and nothing is written under `tmp/` locally. That is deliberate —
-provider media must be reachable by the provider, and a local copy is not.
+There is no local fallback and no media directory on the API host. With the values missing the API
+still boots, logs a warning at startup, and answers every upload and publish with
+`503 media_storage_unavailable` naming the variables to set. That is deliberate: a file on the API
+host cannot be fetched by a platform, is lost with the next deploy, and on a host without a
+writable data volume fails outright (`EACCES: permission denied, mkdir '/data'`).
 
 ## 5. What the code does with the bucket
 
-- **Upload**: one `PutObject` per object, streamed from disk with `ContentLength` and
-  `Cache-Control: private, no-store`. The original is stored before the row says `ready`.
+- **Upload**: the browser's parts are relayed into one S3 **multipart upload** — the session
+  creates it (`CreateMultipartUpload`), each `PUT /v1/media/part` becomes an `UploadPart`, and
+  `complete` assembles the object (`CompleteMultipartUpload`). Nothing is staged on the API host.
+  The upload id and the part ETags live on the `media_assets` row, so a retried part or a
+  restarted API resumes the same upload. An abandoned session is aborted
+  (`AbortMultipartUpload`) by the sweep, so its parts do not linger.
+- **Renders**: one `PutObject` per object, streamed from scratch space with `ContentLength` and
+  `Cache-Control: private, no-store`. A row says `ready` only once its object exists.
 - **Download by a provider**: a presigned `GetObject` URL, generated locally (no API call, no
   Class A operation), valid for the whole download window.
 - **Download by us**: only when a render has to be produced (one streamed `GetObject` per new
@@ -114,11 +119,14 @@ workspace has been deleted.
 Production runs on **Northflank**, which this repository cannot reach: these steps are done in the
 Northflank console and the Cloudflare dashboard, by hand.
 
-1. Create the bucket, the API token and the `tmp/` lifecycle rule (sections 1–3).
+1. Create the bucket, the API token and the `tmp/` lifecycle rule (sections 1–3). Optionally also
+   add a lifecycle rule that aborts **incomplete multipart uploads** after 1 day: the API aborts
+   its own abandoned uploads, and the rule catches the ones it cannot (a crashed instance).
 2. Add the four `R2_*` values to the API service's secret/environment variables on Northflank
-   (see `DEPLOY.md`), not to any file in the repository.
-3. Release so the migration job (`node dist/db/migrate.js`) applies `api/drizzle/0004_*.sql`,
-   then check `GET https://api.kinsopa.com/healthz`: `media.backend` must read `r2`.
+   (see `DEPLOY.md`), not to any file in the repository. Uploads answer 503 until they exist.
+3. Release so the migrations apply (`node dist/db/migrate.js`, or the API's own `AUTO_MIGRATE` on
+   start, which applies `api/drizzle/0003_*.sql` and `0004_*.sql`), then check
+   `GET https://api.kinsopa.com/healthz`: `media.backend` must read `r2`.
 4. Publish one image post and confirm in the Cloudflare dashboard that the object appears under
    `tmp/…` and disappears once the destination is done.
 5. Nothing else: no CORS rule (the bucket is never called from a browser), no public domain, no
