@@ -39,6 +39,11 @@ const envSchema = z.object({
 
   /** Origins allowed to call the API. Never a wildcard. */
   WEB_ORIGIN: csv,
+  /**
+   * Clerk user ids that may run operator diagnostics, comma-separated. Not a
+   * workspace role: anyone can own a workspace. Empty means nobody.
+   */
+  ADMIN_USER_IDS: csv,
   API_PUBLIC_URL: optionalString.transform((value) => value ?? 'http://localhost:8787'),
 
   CLERK_SECRET_KEY: optionalString,

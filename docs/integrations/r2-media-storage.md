@@ -65,6 +65,7 @@ That yields the access key id and secret. The account id is on the R2 overview p
 | `MEDIA_SIGNED_URL_TTL_SECONDS` | no | presigned link lifetime, default `21600` (6 h) |
 | `R2_TEMP_RETENTION_HOURS` | no | default `24`; must match the lifecycle rule |
 | `R2_DELETE_MAX_ATTEMPTS` | no | default `8` |
+| `ADMIN_USER_IDS` | no | Clerk user ids allowed to run the administrator check; empty means nobody |
 | `MEDIA_TMP_DIR` | no | scratch space only (the copy ffprobe reads, ffmpeg output), default `/tmp/kinsopa-media` |
 
 Credentials belong in the API's secret store only, never in a file in the repository.
@@ -98,6 +99,56 @@ writable data volume fails outright (`EACCES: permission denied, mkdir '/data'`)
 Cost shape, deliberately: one upload per shape rather than per destination, presigning instead
 of proxying provider downloads through the API, cached renders reused across destinations and
 posts, and deletion as soon as the last destination is done.
+
+### Requests per upload
+
+| Step | S3 operation | Class | Count |
+| --- | --- | --- | --- |
+| `POST …/media` | `CreateMultipartUpload` | A | 1 |
+| `PUT /v1/media/part` | `UploadPart` | A | 1 per part (`UPLOAD_PART_MB`, default 8 MB) |
+| `POST …/complete` | `CompleteMultipartUpload` | A | 1 |
+| `POST …/complete` | `GetObject` (the copy ffprobe reads) | B | 1 |
+| failure only | `AbortMultipartUpload` or `DeleteObject` | free | 1 |
+
+A file of up to 8 MB therefore costs 3 Class A requests and 1 Class B. An upload makes no
+`PutObject` (renders do) and no `HeadObject`. The SDK sends a request up to 3 times when the
+failure is temporary (network, 429, 5xx), never for a refusal such as `AccessDenied`.
+
+### Diagnostic log
+
+Every line is JSON with an `event`, and every line of one upload has the same `uploadId`, which
+is the asset id. `LOG_LEVEL` must be `info` or lower to see the whole sequence.
+
+- `upload.received`, `upload.validation_started`, `upload.validation_completed`,
+  `upload.step_started`, `upload.step_completed`, `upload.completed`, `upload.failed`
+- `r2.client_initialized` (once per process), or `r2.client_unavailable`
+- `r2.<operation>_started | _succeeded | _failed`, named after the operation that really ran:
+  `create_multipart_upload`, `upload_part`, `complete_multipart_upload`, `get_object`,
+  `delete_object`, `abort_multipart_upload`, `put_object`
+- `r2.request_retried`, with the error that caused the retry
+- `r2.cleanup_started`, `r2.cleanup_completed`
+- `upload.diagnostic_summary`: totals when the upload completes, fails, or is `abandoned` (16
+  minutes without another request). `classARequests` counts requests on the wire, retries included.
+  Totals live in memory: `coversWholeUpload: false` means another instance or an earlier process
+  handled part of the upload.
+
+`AccessDenied` is logged with `errorCategory: authorization`, but R2 is reported to give the same
+answer for a wrong secret and for a bucket outside the token's scope, so `diagnosis` lists what to
+check instead of naming one cause. Failed R2 requests outside an upload (publishing, the sweep) are
+logged too, without an `uploadId`.
+
+### Administrator check
+
+`POST /v1/admin/diagnostics/r2` writes one small object under `tmp/diagnostics/`, reads it back,
+compares it and deletes it, then reports each stage. Only the Clerk user ids in `ADMIN_USER_IDS`
+can call it; any other signed-in user gets a 404. From the browser console of the signed-in web app:
+
+```js
+await fetch('https://api.kinsopa.com/v1/admin/diagnostics/r2', {
+  method: 'POST',
+  headers: { authorization: `Bearer ${await window.Clerk.session.getToken()}` },
+}).then((response) => response.json());
+```
 
 ## 6. Database
 

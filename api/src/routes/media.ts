@@ -7,6 +7,7 @@
  * there, so those routes never call `requireWorkspaceAccess`.
  */
 
+import { randomUUID } from 'node:crypto';
 import type { FastifyPluginAsync, FastifyRequest } from 'fastify';
 import { startUploadSchema } from '@kinsopa/shared';
 import { requireWorkspaceAccess } from '../lib/access.js';
@@ -20,7 +21,8 @@ import {
   mediaStreamFor,
   partSizeBytes,
 } from '../services/media.js';
-import { encodePartToken, verifyMediaToken } from '../media/sign.js';
+import { diagnosticEvent, runUploadStep } from '../media/diagnostics.js';
+import { encodePartToken, verifyMediaToken, verifyPartToken } from '../media/sign.js';
 
 type ParserDone = (error: Error | null, body?: unknown) => void;
 
@@ -57,17 +59,33 @@ export const mediaRoutes: FastifyPluginAsync = async (app) => {
   app.addContentTypeParser('*', parserOptions, bufferParser);
 
   app.post('/v1/workspaces/:workspaceId/media', async (request, reply) => {
-    const { user, workspace } = await requireWorkspaceAccess(request, 'post:write');
-    const body = startUploadSchema.parse(request.body ?? {});
-
-    const session = await createUploadSession({
-      workspaceId: workspace.id,
-      userId: user.id,
-      fileName: body.fileName,
-      mimeType: body.mimeType,
-      sizeBytes: body.sizeBytes,
-      kind: body.kind,
-    });
+    const { workspaceId } = request.params as { workspaceId: string };
+    // The asset id, chosen here so that even a refused upload has an id to trace.
+    const uploadId = randomUUID();
+    const session = await runUploadStep(
+      {
+        step: 'session',
+        uploadId,
+        workspaceId,
+        requestId: request.id,
+        log: request.log,
+        successStatus: 201,
+      },
+      async () => {
+        const { user, workspace } = await requireWorkspaceAccess(request, 'post:write');
+        diagnosticEvent('upload.validation_started');
+        const body = startUploadSchema.parse(request.body ?? {});
+        return createUploadSession({
+          assetId: uploadId,
+          workspaceId: workspace.id,
+          userId: user.id,
+          fileName: body.fileName,
+          mimeType: body.mimeType,
+          sizeBytes: body.sizeBytes,
+          kind: body.kind,
+        });
+      },
+    );
 
     return reply.code(201).send(session);
   });
@@ -81,26 +99,53 @@ export const mediaRoutes: FastifyPluginAsync = async (app) => {
     },
     async (request, reply) => {
       const query = (request.query ?? {}) as Record<string, string | undefined>;
-      const token = encodePartToken({
+      const claims = {
         assetId: query.assetId ?? '',
         part: Number(query.part),
         exp: Number(query.exp),
         sig: query.sig ?? '',
-      });
+      };
 
-      if (!Buffer.isBuffer(request.body)) {
-        throw badRequest('Send the part as raw bytes (application/octet-stream).');
-      }
-
-      await appendPart({ token, body: request.body });
+      await runUploadStep(
+        {
+          step: 'part',
+          // Bounded: until the signature is checked this is whatever the caller sent.
+          uploadId: claims.assetId.slice(0, 36),
+          partNumber: claims.part,
+          requestId: request.id,
+          log: request.log,
+          successStatus: 200,
+          trusted: verifyPartToken(claims),
+        },
+        async () => {
+          const token = encodePartToken(claims);
+          if (!Buffer.isBuffer(request.body)) {
+            throw badRequest('Send the part as raw bytes (application/octet-stream).');
+          }
+          await appendPart({ token, body: request.body });
+        },
+      );
       return reply.code(200).send({ ok: true });
     },
   );
 
   app.post('/v1/workspaces/:workspaceId/media/:mediaId/complete', async (request) => {
-    const { workspace } = await requireWorkspaceAccess(request, 'post:write');
-    const { mediaId } = request.params as { mediaId: string };
-    return { asset: await completeUpload({ workspaceId: workspace.id, assetId: mediaId }) };
+    const { workspaceId, mediaId } = request.params as { workspaceId: string; mediaId: string };
+    const asset = await runUploadStep(
+      {
+        step: 'complete',
+        uploadId: mediaId,
+        workspaceId,
+        requestId: request.id,
+        log: request.log,
+        successStatus: 200,
+      },
+      async () => {
+        const { workspace } = await requireWorkspaceAccess(request, 'post:write');
+        return completeUpload({ workspaceId: workspace.id, assetId: mediaId });
+      },
+    );
+    return { asset };
   });
 
   app.get('/v1/workspaces/:workspaceId/media', async (request) => {

@@ -1,13 +1,16 @@
-import Fastify, { type FastifyError, type FastifyInstance } from 'fastify';
+import Fastify, { type FastifyError, type FastifyInstance, type FastifyRequest } from 'fastify';
 import cors from '@fastify/cors';
 import helmet from '@fastify/helmet';
 import rateLimit from '@fastify/rate-limit';
-import { ZodError, z } from 'zod';
+import { z } from 'zod';
 import { allowedOrigins, env, r2Config } from './env.js';
+import { setDiagnosticLogger } from './media/diagnostics.js';
+import { redact } from './media/r2-errors.js';
 import { mediaStorageBackend } from './media/storage.js';
-import { describeDatabaseError, isSchemaProblem } from './db/errors.js';
-import { ApiError, notFound, sendError } from './lib/errors.js';
+import { describeDatabaseError } from './db/errors.js';
+import { ApiError, notFound, sendError, toApiError } from './lib/errors.js';
 import { authPlugin, defaultUserIdResolver, type UserIdResolver } from './plugins/auth.js';
+import { adminRoutes } from './routes/admin.js';
 import { healthRoutes } from './routes/health.js';
 import { meRoutes } from './routes/me.js';
 import { workspaceRoutes } from './routes/workspaces.js';
@@ -25,6 +28,8 @@ import { invitationRoutes } from './routes/invitations.js';
 export interface BuildAppOptions {
   resolveUserId?: UserIdResolver;
   logger?: boolean;
+  /** Receives the log lines instead of stdout. Only for tests. */
+  logStream?: { write(line: string): void };
 }
 
 export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyInstance> {
@@ -36,6 +41,18 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
         ? false
         : {
             level: env.LOG_LEVEL,
+            ...(options.logStream ? { stream: options.logStream } : {}),
+            serializers: {
+              // What Fastify logs by default, with the signature of a media link removed:
+              // the full URL of a part is a working upload link.
+              req: (request: FastifyRequest) => ({
+                method: request.method,
+                url: redact(request.url),
+                host: request.host,
+                remoteAddress: request.ip,
+                remotePort: request.socket?.remotePort,
+              }),
+            },
             // Anything that could carry a credential is redacted before it is written.
             redact: {
               paths: [
@@ -58,6 +75,8 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
             },
           },
   });
+
+  setDiagnosticLogger(app.log);
 
   await app.register(helmet, {
     contentSecurityPolicy: false,
@@ -103,45 +122,16 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
   });
 
   app.setErrorHandler((error: FastifyError, request, reply) => {
-    if (error instanceof ApiError) {
-      return sendError(reply, error);
-    }
-    if (error instanceof ZodError) {
-      return sendError(
-        reply,
-        new ApiError(
-          400,
-          'bad_request',
-          'Some fields need attention.',
-          error.issues.map((issue) => ({
-            field: issue.path.join('.') || '(root)',
-            message: issue.message,
-          })),
-        ),
+    const response = toApiError(error);
+    if (!(error instanceof ApiError) && response.statusCode >= 500) {
+      // A failed query is logged with the SQLSTATE and the column, table or
+      // constraint it names: without them the production log is only a query.
+      request.log.error(
+        { err: { message: error.message, name: error.name, ...describeDatabaseError(error) } },
+        'unhandled error',
       );
     }
-    if (typeof error.statusCode === 'number' && error.statusCode < 500) {
-      return sendError(reply, new ApiError(error.statusCode, 'bad_request', error.message));
-    }
-
-    // A failed query is logged with the SQLSTATE and the column, table or
-    // constraint it names: without them the production log is only a query.
-    const database = describeDatabaseError(error);
-    request.log.error(
-      { err: { message: error.message, name: error.name, ...database } },
-      'unhandled error',
-    );
-    if (isSchemaProblem(database)) {
-      return sendError(
-        reply,
-        new ApiError(
-          503,
-          'database_unavailable',
-          'The server cannot read its database right now. Please try again in a moment.',
-        ),
-      );
-    }
-    return sendError(reply, new ApiError(500, 'internal_error', 'Something went wrong.'));
+    return sendError(reply, response);
   });
 
   await app.register(healthRoutes);
@@ -153,6 +143,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
   await app.register(workspaceRoutes);
   await app.register(postRoutes);
   await app.register(mediaRoutes);
+  await app.register(adminRoutes);
   await app.register(publishRoutes);
   await app.register(connectionRoutes);
   await app.register(oauthRoutes);

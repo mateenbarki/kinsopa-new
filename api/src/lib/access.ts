@@ -1,6 +1,7 @@
 import type { FastifyRequest } from 'fastify';
 import { hasPermission, type Permission, type Role } from '@kinsopa/shared';
-import { badRequest, forbidden } from '../lib/errors.js';
+import { env } from '../env.js';
+import { badRequest, forbidden, notFound, unauthorized } from '../lib/errors.js';
 import { requireMembership } from '../services/workspaces.js';
 import { requireSubscription } from '../services/subscriptions.js';
 import type { UserRow, WorkspaceRow } from '../db/schema.js';
@@ -47,6 +48,17 @@ export async function requireWorkspaceAccess(
   }
 
   return { user, workspace: access.workspace, role: access.role };
+}
+
+/**
+ * An operator of this server, by Clerk user id. Anyone else who is signed in gets
+ * the answer an unknown route gives. Nothing is read from or written to the database.
+ */
+export function requireAdministrator(request: FastifyRequest): void {
+  if (!request.authUserId) throw unauthorized();
+  if (!env.ADMIN_USER_IDS.includes(request.authUserId)) {
+    throw notFound('That endpoint does not exist.');
+  }
 }
 
 export function requestIp(request: FastifyRequest): string | null {
