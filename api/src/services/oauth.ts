@@ -3,21 +3,42 @@ import { PLATFORM_CAPABILITIES, platformAvailability } from '@kinsopa/shared';
 import { db } from '../db/client.js';
 import { oauthStates, socialAccounts, socialCredentials } from '../db/schema.js';
 import { allowedOrigins, env, tokenEncryptionConfigured } from '../env.js';
-import { randomToken, seal } from '../lib/crypto.js';
+import { open, randomToken, seal } from '../lib/crypto.js';
 import { badRequest, unavailable } from '../lib/errors.js';
 import { recordAudit } from './audit.js';
 
 /**
  * Connecting a social account: authorize → callback → stored tokens.
  *
- * Facebook and Instagram share Meta's Facebook Login, so one implementation
- * covers both; the difference is the app credentials, the scopes and whether we
- * keep the Page itself or the Instagram account behind it.
+ * Facebook keeps Meta's Facebook Login: the stored account is a Page and the
+ * token is that Page's token. Instagram does not go through a Page any more — it
+ * uses Business Login for Instagram ("Instagram API with Instagram Login"), where
+ * the user signs in at instagram.com and we get an Instagram user token, so the
+ * account needs no Facebook Page at all. Both paths share the state row, the
+ * encrypted storage and the redirect handling; the authorize URL, the token
+ * endpoints and the identity lookup differ.
  */
 
 const GRAPH_VERSION = 'v23.0';
-const GRAPH_URL = `https://graph.facebook.com/${GRAPH_VERSION}`;
-const DIALOG_URL = `https://www.facebook.com/${GRAPH_VERSION}/dialog/oauth`;
+const FACEBOOK_GRAPH_URL = `https://graph.facebook.com/${GRAPH_VERSION}`;
+const FACEBOOK_DIALOG_URL = `https://www.facebook.com/${GRAPH_VERSION}/dialog/oauth`;
+
+/**
+ * Business Login for Instagram. The authorization code is exchanged on
+ * api.instagram.com; the long-lived exchange, the profile and every publishing
+ * call live on graph.instagram.com.
+ */
+const INSTAGRAM_AUTHORIZE_URL = 'https://www.instagram.com/oauth/authorize';
+const INSTAGRAM_CODE_URL = 'https://api.instagram.com/oauth/access_token';
+const INSTAGRAM_GRAPH_URL = `https://graph.instagram.com/${GRAPH_VERSION}`;
+const INSTAGRAM_LONG_LIVED_URL = 'https://graph.instagram.com/access_token';
+const INSTAGRAM_REFRESH_URL = 'https://graph.instagram.com/refresh_access_token';
+
+/** Instagram user tokens are valid for 60 days and refresh for another 60. */
+const INSTAGRAM_LONG_LIVED_SECONDS = 60 * 24 * 60 * 60;
+
+/** `account_type` values Instagram Login returns for accounts that can publish. */
+const PROFESSIONAL_ACCOUNT_TYPES = ['business', 'media_creator', 'creator'];
 
 export const OAUTH_PLATFORMS = ['facebook', 'instagram'] as const;
 export type OAuthPlatform = (typeof OAUTH_PLATFORMS)[number];
@@ -118,7 +139,14 @@ export async function startConnection(input: {
     response_type: 'code',
   });
 
-  return { authorizeUrl: `${DIALOG_URL}?${params.toString()}` };
+  let authorizeUrl = FACEBOOK_DIALOG_URL;
+  if (platform === 'instagram') {
+    authorizeUrl = INSTAGRAM_AUTHORIZE_URL;
+    // Hide the "log in with Facebook" option: this integration never needs it.
+    params.set('enable_fb_login', 'false');
+  }
+
+  return { authorizeUrl: `${authorizeUrl}?${params.toString()}` };
 }
 
 interface TokenResponse {
@@ -127,17 +155,26 @@ interface TokenResponse {
   scope?: string;
 }
 
+interface InstagramTokenPayload {
+  access_token?: string;
+  user_id?: string;
+  permissions?: string;
+}
+
 interface PageNode {
   id: string;
   name: string;
   access_token?: string;
   tasks?: string[];
   picture?: { data?: { url?: string } };
-  instagram_business_account?: {
-    id: string;
-    username?: string;
-    profile_picture_url?: string;
-  };
+}
+
+interface InstagramProfile {
+  id?: string;
+  user_id?: string;
+  username?: string;
+  account_type?: string;
+  profile_picture_url?: string;
 }
 
 interface ResolvedAccount {
@@ -145,8 +182,10 @@ interface ResolvedAccount {
   displayName: string;
   avatarUrl: string | null;
   accessToken: string;
-  pageId: string;
-  igUserId?: string;
+  /** Null when the provider token never expires (Facebook Page tokens). */
+  expiresAt: Date | null;
+  /** Provider ids the future adapter needs, stored on the account and in the bundle. */
+  metadata: Record<string, string>;
 }
 
 async function readJson(response: Response): Promise<unknown> {
@@ -158,14 +197,14 @@ async function readJson(response: Response): Promise<unknown> {
 }
 
 /**
- * Exchanges the code for a user token, then for a long-lived one. Page tokens
- * derived from a long-lived user token do not expire on their own.
+ * Facebook: exchanges the code for a user token, then for a long-lived one. Page
+ * tokens derived from a long-lived user token do not expire on their own.
  */
-async function exchangeCode(platform: OAuthPlatform, code: string): Promise<TokenResponse> {
-  const { clientId, clientSecret } = appCredentials(platform);
-  const shortUrl = `${GRAPH_URL}/oauth/access_token?${new URLSearchParams({
+async function exchangeFacebookCode(code: string): Promise<TokenResponse> {
+  const { clientId, clientSecret } = appCredentials('facebook');
+  const shortUrl = `${FACEBOOK_GRAPH_URL}/oauth/access_token?${new URLSearchParams({
     client_id: clientId,
-    redirect_uri: callbackUrl(platform),
+    redirect_uri: callbackUrl('facebook'),
     client_secret: clientSecret,
     code,
   })}`;
@@ -173,7 +212,7 @@ async function exchangeCode(platform: OAuthPlatform, code: string): Promise<Toke
   const short = (await readJson(await fetch(shortUrl))) as TokenResponse | null;
   if (!short?.access_token) throw new Error('token exchange failed');
 
-  const longUrl = `${GRAPH_URL}/oauth/access_token?${new URLSearchParams({
+  const longUrl = `${FACEBOOK_GRAPH_URL}/oauth/access_token?${new URLSearchParams({
     grant_type: 'fb_exchange_token',
     client_id: clientId,
     client_secret: clientSecret,
@@ -184,11 +223,58 @@ async function exchangeCode(platform: OAuthPlatform, code: string): Promise<Toke
   return long?.access_token ? { ...short, ...long } : short;
 }
 
+interface InstagramGrant {
+  accessToken: string;
+  igUserId: string;
+  scope: string;
+  expiresIn: number;
+}
+
+/**
+ * Instagram: the code is exchanged on api.instagram.com for a one-hour token,
+ * which is immediately exchanged for the 60-day token we store.
+ */
+async function exchangeInstagramCode(code: string): Promise<InstagramGrant> {
+  const { clientId, clientSecret } = appCredentials('instagram');
+
+  // Meta documents this exchange as a multipart form (`curl -F`), so send the
+  // same shape rather than a url-encoded body.
+  const form = new FormData();
+  form.set('client_id', clientId);
+  form.set('client_secret', clientSecret);
+  form.set('grant_type', 'authorization_code');
+  form.set('redirect_uri', callbackUrl('instagram'));
+  form.set('code', code);
+
+  const response = await fetch(INSTAGRAM_CODE_URL, { method: 'POST', body: form });
+
+  // Success arrives as { data: [ { access_token, user_id, permissions } ] }.
+  const body = (await readJson(response)) as
+    | (InstagramTokenPayload & { data?: InstagramTokenPayload[] })
+    | null;
+  const short = body?.data?.[0] ?? body;
+  if (!short?.access_token) throw new Error('token exchange failed');
+
+  const longUrl = `${INSTAGRAM_LONG_LIVED_URL}?${new URLSearchParams({
+    grant_type: 'ig_exchange_token',
+    client_secret: clientSecret,
+    access_token: short.access_token,
+  })}`;
+  const long = (await readJson(await fetch(longUrl))) as TokenResponse | null;
+  if (!long?.access_token) throw new Error('long-lived token exchange failed');
+
+  return {
+    accessToken: long.access_token,
+    igUserId: short.user_id ?? '',
+    scope: short.permissions ?? '',
+    expiresIn: long.expires_in ?? INSTAGRAM_LONG_LIVED_SECONDS,
+  };
+}
+
 async function fetchPages(accessToken: string): Promise<PageNode[]> {
-  const fields =
-    'id,name,access_token,tasks,picture{url},instagram_business_account{id,username,profile_picture_url}';
+  const fields = 'id,name,access_token,tasks,picture{url}';
   const response = await fetch(
-    `${GRAPH_URL}/me/accounts?${new URLSearchParams({
+    `${FACEBOOK_GRAPH_URL}/me/accounts?${new URLSearchParams({
       fields,
       access_token: accessToken,
       limit: '100',
@@ -200,35 +286,65 @@ async function fetchPages(accessToken: string): Promise<PageNode[]> {
 }
 
 /**
- * One stored account per Page (Facebook) or per professional Instagram account
- * behind a Page. A Page the user cannot publish to is skipped, not an error.
+ * `user_id` is the Instagram professional account id the publishing endpoints
+ * take; `id` is app-scoped, so it is only a fallback. Instagram Login only ever
+ * authorizes professional accounts, so anything else is treated as unusable
+ * instead of stored and failing at publish time.
  */
-function resolveAccounts(platform: OAuthPlatform, pages: PageNode[]): ResolvedAccount[] {
-  if (platform === 'facebook') {
-    return pages
-      .filter((page) => page.access_token && (!page.tasks || page.tasks.includes('CREATE_CONTENT')))
-      .map((page) => ({
-        externalId: page.id,
-        displayName: page.name,
-        avatarUrl: page.picture?.data?.url ?? null,
-        accessToken: page.access_token as string,
-        pageId: page.id,
-      }));
-  }
+async function fetchInstagramProfile(accessToken: string): Promise<InstagramProfile | null> {
+  const url = `${INSTAGRAM_GRAPH_URL}/me?${new URLSearchParams({
+    fields: 'user_id,username,account_type,profile_picture_url',
+    access_token: accessToken,
+  })}`;
+  const response = await fetch(url);
+  if (!response.ok) throw new Error('account lookup failed');
+  const body = (await readJson(response)) as
+    | (InstagramProfile & { data?: InstagramProfile[] })
+    | null;
+  return body?.data?.[0] ?? body ?? null;
+}
 
+/**
+ * One stored account per Page. A Page the user cannot publish to is skipped,
+ * not an error.
+ */
+function resolveFacebookAccounts(pages: PageNode[]): ResolvedAccount[] {
   return pages
-    .filter((page) => page.access_token && page.instagram_business_account?.id)
-    .map((page) => {
-      const instagram = page.instagram_business_account!;
-      return {
-        externalId: instagram.id,
-        displayName: instagram.username ? `@${instagram.username}` : page.name,
-        avatarUrl: instagram.profile_picture_url ?? null,
-        accessToken: page.access_token as string,
-        pageId: page.id,
-        igUserId: instagram.id,
-      };
-    });
+    .filter((page) => page.access_token && (!page.tasks || page.tasks.includes('CREATE_CONTENT')))
+    .map((page) => ({
+      externalId: page.id,
+      displayName: page.name,
+      avatarUrl: page.picture?.data?.url ?? null,
+      accessToken: page.access_token as string,
+      expiresAt: null,
+      metadata: { pageId: page.id },
+    }));
+}
+
+function resolveInstagramAccount(
+  profile: InstagramProfile | null,
+  grant: InstagramGrant,
+): ResolvedAccount[] {
+  const igUserId = profile?.user_id ?? profile?.id ?? grant.igUserId;
+  if (!igUserId) return [];
+
+  const accountType = profile?.account_type ?? '';
+  if (accountType && !PROFESSIONAL_ACCOUNT_TYPES.includes(accountType.toLowerCase())) return [];
+
+  return [
+    {
+      externalId: igUserId,
+      displayName: profile?.username ? `@${profile.username}` : 'Instagram',
+      avatarUrl: profile?.profile_picture_url ?? null,
+      accessToken: grant.accessToken,
+      expiresAt: new Date(Date.now() + grant.expiresIn * 1000),
+      metadata: {
+        igUserId,
+        loginType: 'instagram',
+        ...(accountType ? { accountType } : {}),
+      },
+    },
+  ];
 }
 
 /** Upserts the account row and its encrypted token bundle. */
@@ -242,18 +358,15 @@ async function storeAccounts(input: {
 
   await db.transaction(async (tx) => {
     for (const account of input.accounts) {
-      const extra: Record<string, string> = { pageId: account.pageId };
-      if (account.igUserId) extra.igUserId = account.igUserId;
-
       const sealed = seal(
         JSON.stringify({
           accessToken: account.accessToken,
           refreshToken: null,
-          expiresAt: null,
+          expiresAt: account.expiresAt?.toISOString() ?? null,
           refreshExpiresAt: null,
           tokenType: 'bearer',
           scope: input.scope,
-          extra,
+          extra: account.metadata,
         }),
       );
 
@@ -265,9 +378,9 @@ async function storeAccounts(input: {
         avatarUrl: account.avatarUrl,
         status: 'connected' as const,
         scopes,
-        tokenExpiresAt: null,
+        tokenExpiresAt: account.expiresAt,
         lastCheckedAt: new Date(),
-        metadata: extra,
+        metadata: account.metadata,
       };
 
       const [row] = await tx
@@ -380,9 +493,19 @@ async function runComplete(input: {
     return { redirectUrl: failureUrl(platform, 'not_configured', redirectTo) };
   }
 
-  const token = await exchangeCode(platform, input.code);
-  const pages = await fetchPages(token.access_token as string);
-  const accounts = resolveAccounts(platform, pages);
+  let accounts: ResolvedAccount[];
+  let scope: string;
+
+  if (platform === 'instagram') {
+    const grant = await exchangeInstagramCode(input.code);
+    accounts = resolveInstagramAccount(await fetchInstagramProfile(grant.accessToken), grant);
+    scope = grant.scope || PLATFORM_CAPABILITIES.instagram.scopes.join(' ');
+  } else {
+    const token = await exchangeFacebookCode(input.code);
+    accounts = resolveFacebookAccounts(await fetchPages(token.access_token as string));
+    scope = token.scope ?? PLATFORM_CAPABILITIES[platform].scopes.join(' ');
+  }
+
   if (accounts.length === 0) {
     return { redirectUrl: failureUrl(platform, 'no_accounts', redirectTo) };
   }
@@ -390,7 +513,7 @@ async function runComplete(input: {
   const count = await storeAccounts({
     workspaceId: stateRow.workspaceId,
     platform,
-    scope: token.scope ?? PLATFORM_CAPABILITIES[platform].scopes.join(' '),
+    scope,
     accounts,
   });
 
@@ -406,4 +529,83 @@ async function runComplete(input: {
   return {
     redirectUrl: webUrl(withQuery(redirectTo, { connected: platform })),
   };
+}
+
+/**
+ * Refreshes a stored Instagram long-lived token for another 60 days. Instagram
+ * user tokens expire (Page tokens do not), so the publishing engine calls this
+ * before a publish and a scheduled job can call it monthly. Returns the new
+ * expiry, or null when the account has to be connected again.
+ */
+export async function refreshInstagramToken(accountId: string): Promise<Date | null> {
+  const [row] = await db
+    .select({
+      platform: socialAccounts.platform,
+      ciphertext: socialCredentials.ciphertext,
+      iv: socialCredentials.iv,
+      authTag: socialCredentials.authTag,
+      keyVersion: socialCredentials.keyVersion,
+    })
+    .from(socialAccounts)
+    .innerJoin(socialCredentials, eq(socialCredentials.socialAccountId, socialAccounts.id))
+    .where(eq(socialAccounts.id, accountId));
+
+  if (!row || row.platform !== 'instagram') return null;
+
+  const bundle = JSON.parse(
+    open({
+      ciphertext: row.ciphertext,
+      iv: row.iv,
+      authTag: row.authTag,
+      keyVersion: row.keyVersion,
+    }),
+  ) as { accessToken?: string; extra?: Record<string, string> } & Record<string, unknown>;
+
+  // Only Instagram-Login tokens refresh this way; a Page token from an older
+  // Facebook-Login connection has no expiry to extend.
+  if (!bundle.accessToken || bundle.extra?.loginType !== 'instagram') return null;
+
+  const url = `${INSTAGRAM_REFRESH_URL}?${new URLSearchParams({
+    grant_type: 'ig_refresh_token',
+    access_token: bundle.accessToken,
+  })}`;
+  const response = await fetch(url);
+  const refreshed = (await readJson(response)) as TokenResponse | null;
+
+  if (!response.ok || !refreshed?.access_token) {
+    // The provider refused the token: the user has to sign in to Instagram again.
+    await db
+      .update(socialAccounts)
+      .set({ status: 'reconnect_needed', lastCheckedAt: new Date(), updatedAt: new Date() })
+      .where(eq(socialAccounts.id, accountId));
+    return null;
+  }
+
+  const expiresIn = refreshed.expires_in ?? INSTAGRAM_LONG_LIVED_SECONDS;
+  const expiresAt = new Date(Date.now() + expiresIn * 1000);
+  const sealed = seal(
+    JSON.stringify({
+      ...bundle,
+      accessToken: refreshed.access_token,
+      expiresAt: expiresAt.toISOString(),
+    }),
+  );
+
+  await db.transaction(async (tx) => {
+    await tx
+      .update(socialCredentials)
+      .set({ ...sealed, updatedAt: new Date() })
+      .where(eq(socialCredentials.socialAccountId, accountId));
+    await tx
+      .update(socialAccounts)
+      .set({
+        tokenExpiresAt: expiresAt,
+        status: 'connected',
+        lastCheckedAt: new Date(),
+        updatedAt: new Date(),
+      })
+      .where(eq(socialAccounts.id, accountId));
+  });
+
+  return expiresAt;
 }

@@ -161,18 +161,16 @@ export const PLATFORM_CAPABILITIES: Record<PlatformKey, PlatformCapabilities> = 
     key: 'instagram',
     label: 'Instagram',
     shortLabel: 'Instagram',
-    accountRequirement:
-      'A professional account (Business or Creator) linked to a Facebook Page.',
-    scopes: [
-      'instagram_basic',
-      'instagram_content_publish',
-      'pages_show_list',
-      'pages_read_engagement',
-    ],
+    accountRequirement: 'Requires Instagram Business or Creator profile.',
+    /**
+     * Business Login for Instagram (Instagram API with Instagram Login). These
+     * scopes are Instagram's own; no Facebook Login scope belongs here, because
+     * the account never has to be linked to a Page.
+     */
+    scopes: ['instagram_business_basic', 'instagram_business_content_publish'],
     permissions: [
       'Read your Instagram professional account',
       'Create media on your behalf',
-      'See the Pages linked to your account',
     ],
     approvalRequirement:
       'Instagram content publishing requires Meta app review before non-test accounts can publish.',
