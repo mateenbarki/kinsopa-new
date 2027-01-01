@@ -171,7 +171,7 @@ export const PLATFORM_CAPABILITIES: Record<PlatformKey, PlatformCapabilities> = 
     ],
     approvalRequirement:
       'Instagram content publishing requires Meta app review before non-test accounts can publish.',
-    live: false,
+    live: true,
     envKeys: ['INSTAGRAM_APP_ID', 'INSTAGRAM_APP_SECRET'],
     text: {
       maxChars: 2200,
