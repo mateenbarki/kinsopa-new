@@ -76,8 +76,6 @@ const RECONNECT_CODES = new Set([
   'scope_permission_missed',
 ]);
 
-const RECONNECT_MESSAGE = 'Reconnect this account to publish.';
-
 type PostRow = typeof posts.$inferSelect;
 type VariantRow = typeof postVariants.$inferSelect;
 type AccountRow = typeof socialAccounts.$inferSelect;
@@ -821,19 +819,19 @@ async function processJob(job: ClaimedJob, log: JobLogger): Promise<void> {
       await updateVariant(job.variant_id, {
         status: 'failed',
         errorCode: 'reconnect_needed',
-        errorMessage: RECONNECT_MESSAGE,
+        errorMessage: error.message,
       });
       await updateJob(job.id, {
         status: 'failed',
         nextRunAt: null,
         lastErrorCode: 'reconnect_needed',
-        lastErrorMessage: RECONNECT_MESSAGE,
+        lastErrorMessage: error.message,
       });
       await finishAttempt({
         attemptId,
         outcome: 'failed',
         errorCode: 'reconnect_needed',
-        errorMessage: RECONNECT_MESSAGE,
+        errorMessage: error.message,
       });
       return;
     }
@@ -1137,7 +1135,7 @@ async function pollJob(job: ClaimedJob, log: JobLogger): Promise<void> {
       await updateVariant(job.variant_id, {
         status: 'failed',
         errorCode: 'reconnect_needed',
-        errorMessage: RECONNECT_MESSAGE,
+        errorMessage: error.message,
       });
       await updateJob(job.id, { status: 'failed', nextRunAt: null });
       return;

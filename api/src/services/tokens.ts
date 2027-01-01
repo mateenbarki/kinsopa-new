@@ -1,4 +1,4 @@
-import { eq } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import type { PlatformKey } from '@kinsopa/shared';
 import { db, pool } from '../db/client.js';
 import { socialAccounts, socialCredentials } from '../db/schema.js';
@@ -152,16 +152,19 @@ function toBundle(value: unknown): TokenBundle | null {
   };
 }
 
+/**
+ * A sample account never had a credential, so there is nothing to reconnect and
+ * nothing to refresh: it fails with this instead of a vague "reconnect".
+ */
+const DEMO_ACCOUNT_MESSAGE =
+  'This is a sample account, so Kinsopa cannot publish to it. Connect a real account to post.';
+
 async function decryptBundle(row: AccountRow): Promise<TokenBundle> {
   if (!row.ciphertext || !row.iv || !row.authTag) {
     // A sample account never had a credential: flagging it for reconnect would
     // make the development demo unusable without telling anyone anything new.
     if (!row.demo) await markReconnectNeeded(row.id);
-    throw new ReconnectNeededError(
-      row.demo
-        ? 'This is a sample account, so Kinsopa cannot publish to it. Connect a real account to post.'
-        : undefined,
-    );
+    throw new ReconnectNeededError(row.demo ? DEMO_ACCOUNT_MESSAGE : undefined);
   }
 
   let plaintext: string;
@@ -273,6 +276,9 @@ export async function accessTokenFor(accountId: string): Promise<TokenAccess> {
   const row = await readAccount(accountId);
   // No row at all: there is nothing to flag, the account is gone.
   if (!row) throw new ReconnectNeededError('This account is no longer connected.');
+  // Checked before the status: a sample account has no credential to reconnect,
+  // and a flag left on one would hide the only thing the user can act on.
+  if (row.demo) throw new ReconnectNeededError(DEMO_ACCOUNT_MESSAGE);
   if (row.status === 'reconnect_needed') throw new ReconnectNeededError();
   if (row.status === 'disconnected') {
     throw new ReconnectNeededError('This account is no longer connected.');

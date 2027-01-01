@@ -283,7 +283,8 @@ Business and are not part of this setup — upload video by public URL.
 - **JPEG only.** Convert PNG/WebP with `sharp` before upload and say so in the preview
   (`requiresJpeg: true` in the config).
 - Images up to 8MB, aspect ratio between 4:5 and 1.91:1.
-- Video: MP4/MOV, 3 seconds to 15 minutes, up to 100MB (Reels).
+- Video: MP4/MOV, 3 seconds to 15 minutes, up to 300MB for a feed post or Reel (story video
+  is 100MB, 3–60 s). Reels allow an aspect ratio up to 10:1; story video starts at 0.1:1.
 - **No text-only posts** — at least one image or video is mandatory.
 - 2,200 characters, 30 hashtags, links are not clickable (the composer already says so).
 - Shopping tags and filters are not available through the API.
@@ -297,7 +298,8 @@ Business and are not part of this setup — upload video by public URL.
 - [ ] `refreshToken()` — `refreshInstagramToken` (see §6)
 - [ ] `revoke()` — remove our app from the client's business portfolio, or
       `DELETE /<IG_ID>/subscribed_apps` and drop the token
-- [ ] daily limit check (100/24h, via `content_publishing_limit`)
+- [ ] daily limit check (`content_publishing_limit`; `quota_total` reports 50, while the
+      rate-limit section of Meta's guide says 100 — plan for 50)
 - [ ] Instagram data-deletion webhook on the Meta app's Instagram object
 
 ## 10. How to test

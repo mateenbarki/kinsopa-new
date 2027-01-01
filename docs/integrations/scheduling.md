@@ -1,8 +1,9 @@
 # Scheduling — full integration guide
 
-Scheduling is **not built**. Today the composer's Schedule button is disabled ("Coming
-soon"), the FAQ says coming soon, the Calendar page is a coming-soon page, and the marketing
-site says "Scheduling is coming soon. You can publish to every account today."
+Scheduling is **built** for a single future time: the composer has a Schedule toggle with a
+date, time and IANA time zone, the API stores `scheduledAt` on the post and each job, and the
+worker claims a job only when `next_run_at` is due. What is still missing is the calendar view
+and repeating posts — the phases below describe the full design.
 
 This file is the complete build plan: schema, API, worker, UI, time zones, edge cases and
 tests. Follow it in order; each phase is shippable on its own.

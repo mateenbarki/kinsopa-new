@@ -190,6 +190,40 @@ describe('checkTarget', () => {
       })[0]?.message,
     ).toContain('accepts image/jpeg');
   });
+
+  // Verified against the providers' own docs: TikTok rejects a PNG with
+  // `file_format_check_failed`, and a Facebook Page photo is not a WebP.
+  it('converts a PNG for TikTok photos instead of sending it', () => {
+    expect(
+      checkTarget({
+        platform: 'tiktok',
+        postType: 'image',
+        caption: 'Hi',
+        media: [image({ mimeType: 'image/png' })],
+      }),
+    ).toHaveLength(0);
+    expect(mediaRuleFor('tiktok', 'image').image?.mimeTypes).toEqual([
+      'image/jpeg',
+      'image/webp',
+    ]);
+  });
+
+  it('converts a WebP for a Facebook Page photo instead of sending it', () => {
+    expect(
+      checkTarget({
+        platform: 'facebook',
+        postType: 'image',
+        caption: 'Hi',
+        media: [image({ mimeType: 'image/webp' })],
+      }),
+    ).toHaveLength(0);
+    expect(mediaRuleFor('facebook', 'image').image?.mimeTypes).not.toContain('image/webp');
+  });
+
+  it('plans for the documented daily quotas', () => {
+    expect(PLATFORM_CAPABILITIES.instagram.limits.postsPer24h).toBe(50);
+    expect(PLATFORM_CAPABILITIES.tiktok.limits.postsPer24h).toBe(15);
+  });
 });
 
 describe('renderProfileFor', () => {

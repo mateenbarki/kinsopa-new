@@ -173,7 +173,10 @@ export const PLATFORM_CAPABILITIES: Record<PlatformKey, PlatformCapabilities> = 
       images: {
         min: 1,
         max: 10,
-        mimeTypes: ['image/jpeg', 'image/png', 'image/webp'],
+        // Facebook Pages take JPEG and PNG; WebP is not a Page photo format, so it
+        // is converted to JPEG like every other render (see renderProfileFor).
+        mimeTypes: ['image/jpeg', 'image/png'],
+        accepts: ['image/jpeg', 'image/png', 'image/webp', 'image/heic', 'image/heif'],
         maxBytesPerFile: 10 * MB,
       },
       video: {
@@ -253,7 +256,8 @@ export const PLATFORM_CAPABILITIES: Record<PlatformKey, PlatformCapabilities> = 
         min: 1,
         max: 1,
         mimeTypes: ['video/mp4', 'video/quicktime'],
-        maxBytesPerFile: 100 * MB,
+        // Reels accept up to 300 MB (story video is still capped at 100 MB below).
+        maxBytesPerFile: 300 * MB,
         durationSec: { min: 3, max: 900 },
         aspect: { min: 0.01, max: 1.91 },
       },
@@ -284,8 +288,15 @@ export const PLATFORM_CAPABILITIES: Record<PlatformKey, PlatformCapabilities> = 
     reel: null,
     carousel: true,
     limits: {
-      postsPer24h: 100,
-      notes: ['Carousels count as one post and can hold up to 20 items.'],
+      // Meta's docs disagree: the content-publishing rate-limit section says 100,
+      // while `media_publish`, the carousel limitations and `quota_total` all say
+      // 50. The runtime-observable one (`config.quota_total`) is 50, so that is
+      // the number to plan against; the adapter surfaces the provider's own error.
+      postsPer24h: 50,
+      notes: [
+        'Carousels count as one post and can hold up to 20 items.',
+        'Meta documents both 50 and 100 posts per 24 hours; quota_total reports 50.',
+      ],
     },
     supports: { editPublished: false, deletePublished: false },
   },
@@ -442,14 +453,19 @@ export const PLATFORM_CAPABILITIES: Record<PlatformKey, PlatformCapabilities> = 
       images: {
         min: 1,
         max: 35,
-        mimeTypes: ['image/jpeg', 'image/png', 'image/webp'],
+        // TikTok photo posts take WebP or JPEG. PNG is accepted here and converted,
+        // because TikTok rejects a PNG with `file_format_check_failed`.
+        mimeTypes: ['image/jpeg', 'image/webp'],
+        accepts: ['image/jpeg', 'image/png', 'image/webp', 'image/heic', 'image/heif'],
         maxBytesPerFile: 20 * MB,
       },
       video: {
         min: 1,
         max: 1,
-        mimeTypes: ['video/mp4', 'video/quicktime'],
+        mimeTypes: ['video/mp4', 'video/quicktime', 'video/webm'],
         maxBytesPerFile: 4 * GB,
+        // The documented ceiling. The binding limit is per creator
+        // (`max_video_post_duration_sec`, often 180 s); the adapter checks it.
         durationSec: { min: 1, max: 600 },
       },
       notes: [
@@ -462,8 +478,12 @@ export const PLATFORM_CAPABILITIES: Record<PlatformKey, PlatformCapabilities> = 
     reel: null,
     carousel: true,
     limits: {
-      postsPer24h: null,
-      notes: ['Unaudited apps post privately only — Kinsopa labels this before you publish.'],
+      // TikTok's own guidance is ~15 posts per creator per day, shared by every
+      // API client; an unaudited app may post for at most 5 users in 24 hours.
+      postsPer24h: 15,
+      notes: [
+        'Unaudited apps post privately only, and for at most 5 users in 24 hours — Kinsopa labels this before you publish.',
+      ],
     },
     supports: { editPublished: false, deletePublished: false },
   },

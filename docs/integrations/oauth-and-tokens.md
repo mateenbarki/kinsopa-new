@@ -1,7 +1,7 @@
 # OAuth, tokens and account lifecycle
 
-How a social account gets connected, stored, refreshed and removed. This is the layer that
-does not exist in code yet — the tables and crypto helpers do.
+How a social account gets connected, stored, refreshed and removed. The whole layer is built
+for Facebook, Instagram and TikTok; the other platforms have no provider code yet.
 
 ---
 
@@ -24,8 +24,14 @@ The start route answers with the authorize URL instead of redirecting, because t
 cannot attach the session token to a top-level navigation: the web app calls it, then sends
 the browser to the returned URL itself.
 
-Missing: revocation and provider data-deletion callbacks, and provider code for every platform
-except Facebook, Instagram and TikTok.
+Reading a token back for a publish is `accessTokenFor()` in `api/src/services/tokens.ts`:
+it decrypts the bundle, refreshes it under a per-account Postgres advisory lock when it is
+close to expiry, and flags the account `reconnect_needed` when the provider refuses.
+A sample (demo) account has no credential at all and is never flagged — it fails with
+"This is a sample account…" instead.
+
+Missing: revocation at the provider on disconnect, provider data-deletion callbacks, and
+provider code for every platform except Facebook, Instagram and TikTok.
 
 ## 2. The token bundle
 

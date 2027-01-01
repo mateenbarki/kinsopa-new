@@ -38,6 +38,8 @@ const API_URL = 'https://open.tiktokapis.com/v2';
 const POLL_INTERVAL_MS = 2_000;
 const MAX_POLLS = 30;
 const PHOTO_TITLE_LIMIT = 90;
+/** A photo post's description is longer than a video title. */
+const PHOTO_DESCRIPTION_LIMIT = 4000;
 const CAPTION_LIMIT = 2200;
 
 const MIN_CHUNK_BYTES = 5 * 1024 * 1024;
@@ -331,8 +333,13 @@ async function publishPhotos(
       media_type: 'PHOTO',
       post_info: {
         title: ctx.caption.slice(0, PHOTO_TITLE_LIMIT),
-        description: ctx.caption.slice(0, CAPTION_LIMIT),
+        description: ctx.caption.slice(0, PHOTO_DESCRIPTION_LIMIT),
         privacy_level: privacy,
+        disable_comment: ctx.options.disableComment === true,
+        // TikTok's photo reference marks both brand toggles required for a direct
+        // post, exactly as the video path sends them.
+        brand_content_toggle: ctx.options.brandContent === true,
+        brand_organic_toggle: ctx.options.brandOrganic === true,
         auto_add_music: true,
       },
       source_info: {

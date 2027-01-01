@@ -24,10 +24,16 @@ Read this file first. Every other file in the folder goes deeper.
 | OAuth connect | `api/src/routes/oauth.ts`, `api/src/services/oauth.ts` | Provider callback, token exchange, account + credential storage, Instagram token re-issue (Facebook Login for Pages; Instagram API with Unified Login) |
 | Connections service | `api/src/services/connections.ts` | DB reads/writes for `social_accounts`, never touches tokens |
 | Token encryption | `api/src/lib/crypto.ts` | AES-256-GCM `seal` / `open`, `randomToken`, `constantTimeEquals` |
-| Queue | `api/src/jobs/queue.ts` | pg-boss bootstrap (no job types registered yet) |
+| Post-type rules | `shared/src/postRules.ts` | Which platform takes which post type, the media rule that applies, caption/hashtag limits, `checkTarget` — the same answer in the composer and the API |
+| Token access | `api/src/services/tokens.ts` | Reads and decrypts a bundle, refreshes it under a per-account advisory lock, flags `reconnect_needed` |
+| Media pipeline | `api/src/media/` (`probe.ts`, `process.ts`, `store.ts`), `api/src/services/media.ts`, `api/src/routes/media.ts` | Signed direct upload, ffprobe metadata, ffmpeg/sharp renders, render cache, signed links, cleanup sweep |
+| Publish engine | `api/src/publish/engine.ts`, `api/src/publish/worker.ts`, `api/src/routes/publish.ts` | Targets, variants, jobs, attempts, retries with backoff, idempotency, cancel, in-process scheduler and provider polling |
+| Platform adapters | `api/src/publish/adapters/{facebook,instagram,tiktok}.ts` | One `publish()` / `checkStatus()` per live platform |
+| Queue | `api/src/jobs/queue.ts` | pg-boss bootstrap (optional; the in-process worker is what runs jobs) |
 | Webhooks | `api/src/routes/webhooks.ts` | Clerk webhook only (svix signature, idempotent via `webhook_events`) |
-| Database | `api/src/db/schema.ts` | `social_accounts`, `social_credentials`, `oauth_states`, `account_groups`, `posts`, `post_variants`, `temp_uploads`, `publish_jobs`, `publish_attempts`, `usage_records`, `webhook_events` |
-| Composer UI | `web/src/pages/app/ComposePage.tsx` | Account chips, per-account tabs, live checks, preview |
+| Database | `api/src/db/schema.ts` | `social_accounts`, `social_credentials`, `oauth_states`, `account_groups`, `posts`, `post_variants`, `post_media`, `media_assets`, `media_renders`, `temp_uploads`, `publish_jobs`, `publish_attempts`, `usage_records`, `webhook_events` |
+| Composer UI | `web/src/pages/app/CreatePostPage.tsx`, `ComposePage.tsx`, `web/src/components/composer/*` | Post-type picker, account selector, media drop zone with crop/pad, main and per-platform captions, previews, schedule |
+| Posts UI | `web/src/pages/app/PostsPage.tsx` | All / Scheduled / Posted / Drafts, per-target status, retry, cancel, edit |
 | Connections UI | `web/src/pages/app/ConnectionsPage.tsx` | "X of Y accounts", per-platform cards |
 | Preview renderer | `web/src/components/preview/PostPreview.tsx` | One approximate preview per platform |
 
@@ -40,19 +46,58 @@ Read this file first. Every other file in the folder goes deeper.
 | Composer with per-account variants, drafts, previews | **Built** |
 | Connections list / disconnect / account groups | **Built** (database only) |
 | OAuth connect flow (authorize → callback → store tokens) | **Built for Facebook and Instagram**: Facebook through Facebook Login (Pages), Instagram through the Instagram API with Unified Login — the client logs in with Instagram, picks a business portfolio and the account to share, and needs no Facebook Page. Other platforms have no provider code yet |
-| Publishing adapters (one per platform) | **Not built** — no adapter files exist yet |
-| Media relay (upload, probe, signed URLs, cleanup) | **Not built** — table and env vars exist |
-| Publishing engine (jobs, retries, statuses) | **Not built** — tables and status enums exist |
-| Scheduling / calendar | **Not built** — see `scheduling.md` |
+| Publishing adapters | **Built for Facebook, Instagram and TikTok** (`api/src/publish/adapters/`). No adapter exists for Threads, LinkedIn, YouTube or Pinterest |
+| Media relay (upload, probe, renders, signed URLs, cleanup) | **Built** — direct-to-store multipart upload, ffprobe facts, JPEG and H.264 renders, render cache, retention sweep |
+| Publishing engine (jobs, retries, statuses, polling, cancel) | **Built** — per-target variants, one job per variant, backoff, idempotency keys, in-process worker |
+| Scheduling | **Built in the engine** (a future `scheduledAt` queues the job and the worker picks it up when due) — no calendar view; see `scheduling.md` |
 | Billing (Polar) | Built, not yet exercised against Polar |
 | X (Twitter) | **Deliberately hidden from the UI.** Config kept for later; see `platforms/x.md` |
 
-Facebook and Instagram are `live: true`; the other platforms still answer **"coming soon"**
+Facebook, Instagram and TikTok are `live: true`; the other platforms still answer **"coming soon"**
 in the API and the UI. A live platform whose app credentials are missing answers
 `not_configured`, and the Connections page names the missing variables to workspace owners
-instead of offering a button that cannot work. Nothing can be published yet, and no code
-pretends otherwise: a platform without credentials or approval shows "Not available" with the
-reason — never a fake success.
+instead of offering a button that cannot work. A publish never pretends to succeed: without
+credentials the target fails with the provider's reason, and a **sample (demo) account** fails
+with "This is a sample account, so Kinsopa cannot publish to it."
+
+### What can be published today, platform by post type
+
+Generated from `shared/src/postRules.ts` + `platforms.ts` — the same numbers the composer and
+the API enforce. A combination that is not listed is refused with a reason, not attempted.
+
+| Platform | Text | Image post | Video post | Story | Caption | Hashtags | Posts / 24 h |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Facebook (Pages) | yes | 1–10 · JPEG/PNG (WebP converted) · 10 MB each | 1 · MP4/MOV · 4 GB · 1–14,400 s | 1 image (JPEG/PNG, 10 MB) or 1 video (MP4/MOV, 4 GB, 3–60 s) | 63,206 | 30 | no limit documented |
+| Instagram | no | 1–20 · JPEG (PNG/WebP re-encoded) · 8 MB · ratio 0.8–1.91 | 1 · MP4/MOV · 300 MB · 3–900 s · ratio 0.01–1.91 | 1 JPEG (8 MB) or 1 video (100 MB, 3–60 s) | 2,200 | 30 | 50 (a carousel counts as one) |
+| TikTok | no | 1–35 · JPEG/WebP (PNG converted) · 20 MB | 1 · MP4/MOV/WebM · 4 GB · 1–600 s (per-creator cap is often 180 s) | no | 2,200 video · 90 photo title | 20 (product choice; TikTok documents none) | ~15; unaudited apps post privately only |
+| Threads, LinkedIn, YouTube, Pinterest | coming soon | coming soon | coming soon | coming soon | — | — | — |
+
+Limits the platform itself enforces beyond this table (rate limits, review requirements,
+per-account quotas) are in each `platforms/<name>.md`. Two places where the provider's own
+documentation disagrees with itself, and what we do about it:
+
+- **Instagram posts per 24 h.** Meta's content-publishing rate-limit section says 100;
+  `media_publish`, the carousel limitations and the `content_publishing_limit` response
+  (`quota_total`) all say 50. We plan for **50** and let the provider's error surface if it
+  is stricter.
+- **Instagram carousel size.** The guide says up to 20 items; error code `2207028` says no
+  more than 10. We allow 20, as the guide does, and the provider's error is shown per target
+  if a given account is capped lower.
+
+Not modelled yet, because they are provider-side rate limits rather than content rules:
+Instagram's 400 containers per rolling 24 h, Facebook Reels' 30 API posts per 24 h, TikTok's
+request-per-minute limits (creator info 20/min, post init 6/min, status 30/min), and the
+`4800 × impressions` style Graph API call budgets.
+
+### Media limits of the pipeline itself
+
+- Uploads go straight to the media store in parts (`UPLOAD_PART_MB`, default 8 MB) and are
+  capped by `MAX_UPLOAD_MB` (default 250).
+- Every image is re-encoded to JPEG for the render the platform receives; video is
+  transcoded to H.264/AAC MP4 with a fast-start header.
+- HEIC/HEIF is accepted only where the image tool `heif-convert` exists in the API image.
+  Without it the upload fails with "HEIC images are not supported on this server yet —
+  export it as JPEG." rather than a broken file.
 
 ## 3. How availability is decided
 
@@ -89,8 +134,9 @@ grid, filter, chip or FAQ answer can render it. To bring X back later, remove it
 14. Temporary media is deleted; only text, metadata, statuses and live links remain
 ```
 
-Steps 1–6 are the missing OAuth layer, 9–12 the missing engine. Both are specified in
-`oauth-and-tokens.md` and `publishing-engine.md`.
+Steps 1–6 are the OAuth layer (`oauth-and-tokens.md`), 7–14 the composer, media pipeline and
+engine (`publishing-engine.md`, `media-relay.md`). All of it exists for Facebook, Instagram and
+TikTok; a platform still marked coming soon has no OAuth config and no adapter.
 
 ## 5. Environment variables
 
@@ -113,9 +159,14 @@ crash the API — they only keep that platform `not_configured`.
 | `X_CLIENT_ID`, `X_CLIENT_SECRET` | X — kept for later, unused while hidden |
 | `API_PUBLIC_URL` | Public API origin, e.g. `https://api.kinsopa.com`. OAuth callbacks are built from it. |
 | `WEB_ORIGIN` | Comma-separated allowed browser origins (never a wildcard) |
-| `MEDIA_TMP_DIR`, `MAX_UPLOAD_MB`, `MIN_FREE_DISK_MB` | Media relay |
-| `QUEUE_ENABLED` | `1` starts pg-boss in the API process |
-| `DEMO_SIGN_IN` | `1` in development only: the demo account on the sign-in page |
+| `MEDIA_DIR` | Where originals and renders are stored (default `/data/media`) |
+| `MEDIA_PUBLIC_BASE` | Public base for signed media links, e.g. `https://app.kinsopa.com/api`. Providers fetch media from it, so it must be reachable from the internet |
+| `MEDIA_URL_SECRET` | Signs upload/download links. Falls back to `TOKEN_ENCRYPTION_KEY` |
+| `MEDIA_TMP_DIR`, `MAX_UPLOAD_MB`, `UPLOAD_PART_MB`, `MIN_FREE_DISK_MB`, `MEDIA_RETENTION_HOURS` | Media pipeline: scratch space, size caps, part size, disk floor, how long an unreferenced file is kept |
+| `WORKER_ENABLED` | `1` starts the in-process worker (publish jobs, provider polling, media sweep). `0` runs the API without background work |
+| `WORKER_INTERVAL_MS` | Worker tick, default 2000 |
+| `QUEUE_ENABLED` | `1` starts pg-boss in the API process (optional; the in-process worker runs the jobs) |
+| `DEMO_SIGN_IN` | `1` in development only: the demo account on the sign-in page, with sample connections that cannot publish |
 
 ## 6. Docs map
 

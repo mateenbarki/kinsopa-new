@@ -91,6 +91,23 @@ export interface PostsFilters {
   q?: string;
 }
 
+/**
+ * Publishing runs in the API's worker, so a post that is mid-flight changes on
+ * the server, not in this tab. While anything is queued, publishing or
+ * processing, the list re-reads itself so the per-target result appears without
+ * a manual refresh; once everything settles the polling stops.
+ */
+const PUBLISH_POLL_MS = 4000;
+
+function postInFlight(post: PostDTO): boolean {
+  return post.variants.some(
+    (variant) =>
+      variant.status === 'queued' ||
+      variant.status === 'publishing' ||
+      variant.status === 'processing',
+  );
+}
+
 export function usePosts(workspaceId: string | null, filters: PostsFilters) {
   const api = useApi();
   const params = new URLSearchParams({ status: filters.status, limit: '30' });
@@ -104,6 +121,8 @@ export function usePosts(workspaceId: string | null, filters: PostsFilters) {
         `/v1/workspaces/${workspaceId}/posts?${params.toString()}`,
       ),
     enabled: Boolean(workspaceId),
+    refetchInterval: (query) =>
+      query.state.data?.posts.some(postInFlight) ? PUBLISH_POLL_MS : false,
   });
 }
 
@@ -113,6 +132,8 @@ export function usePost(workspaceId: string | null, postId: string | null) {
     queryKey: ['post', workspaceId, postId],
     queryFn: () => api<{ post: PostDTO }>(`/v1/workspaces/${workspaceId}/posts/${postId}`),
     enabled: Boolean(workspaceId && postId),
+    refetchInterval: (query) =>
+      query.state.data?.post && postInFlight(query.state.data.post) ? PUBLISH_POLL_MS : false,
   });
 }
 
