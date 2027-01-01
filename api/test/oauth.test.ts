@@ -15,6 +15,7 @@ const run = randomUUID();
 // Set before the app's env module is first imported, further down.
 process.env.FACEBOOK_APP_ID = 'test-facebook-app-id';
 process.env.FACEBOOK_APP_SECRET = 'test-facebook-app-secret';
+process.env.FACEBOOK_LOGIN_CONFIG_ID = 'test-facebook-config-id';
 process.env.INSTAGRAM_APP_ID = 'test-instagram-app-id';
 process.env.INSTAGRAM_APP_SECRET = 'test-instagram-app-secret';
 process.env.INSTAGRAM_LOGIN_CONFIG_ID = 'test-login-config-id';
@@ -89,22 +90,24 @@ function stubUnifiedLogin(input: { accounts: unknown[]; clientBusinessId?: strin
   return { mock, calls };
 }
 
-/** Stubs Meta's token and Pages endpoints and records what was asked for. */
-function stubMeta(accounts: unknown[]) {
-  const calls: string[] = [];
-  const mock = vi.fn(async (input: string | URL | Request) => {
-    const target =
-      typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
-    calls.push(target);
+/**
+ * Stubs the Facebook Pages configuration: the Facebook Login for Business code
+ * exchange, the client business id and the Pages assigned to the system user.
+ */
+function stubFacebookPages(input: { pages: unknown[]; clientBusinessId?: string }) {
+  const calls: { url: string; body?: Record<string, string> }[] = [];
+  const mock = vi.fn(async (request: string | URL | Request, init?: RequestInit) => {
+    const target = providerUrl(request);
+    calls.push({ url: target, body: formFields(init?.body) });
 
-    if (target.includes('/oauth/access_token')) {
-      if (target.includes('grant_type=fb_exchange_token')) {
-        return jsonResponse({ access_token: 'long-lived-user-token', expires_in: 5_184_000 });
-      }
-      return jsonResponse({ access_token: 'short-lived-user-token', expires_in: 3_600 });
+    if (target.startsWith('https://graph.facebook.com/v27.0/oauth/access_token')) {
+      return jsonResponse({ access_token: 'facebook-suat-token', token_type: 'bearer' });
     }
-    if (target.includes('/me/accounts')) {
-      return jsonResponse({ data: accounts });
+    if (target.includes('/me/assigned_pages')) {
+      return jsonResponse({ data: input.pages });
+    }
+    if (target.includes('/me?fields=client_business_id')) {
+      return jsonResponse({ client_business_id: input.clientBusinessId ?? 'client-business-2' });
     }
     throw new Error(`unexpected provider call: ${target}`);
   });
@@ -177,26 +180,36 @@ describe('oauth connect', () => {
     expect(url.searchParams.get('redirect_uri')).toBe(
       'https://api.kinsopa.test/v1/oauth/facebook/callback',
     );
-    expect(url.searchParams.get('scope')).toContain('pages_manage_posts');
+    // Facebook asks for its Pages through its own System-user configuration,
+    // which carries the permissions, so there is no scope parameter.
+    expect(url.searchParams.get('config_id')).toBe('test-facebook-config-id');
+    expect(url.searchParams.get('scope')).toBeNull();
+    expect(url.searchParams.get('prompt')).toBe('login');
     expect(url.searchParams.get('state')).toBeTruthy();
   });
 
-  it('stores the Page and its encrypted token, then consumes the state', async () => {
-    stubMeta([
-      {
-        id: 'page-1',
-        name: 'Kinsopa Page',
-        access_token: 'page-token-1',
-        tasks: ['CREATE_CONTENT'],
-        picture: { data: { url: 'https://img.test/page.png' } },
-      },
-      {
-        id: 'page-2',
-        name: 'No publish rights',
-        access_token: 'page-token-2',
-        tasks: ['MODERATE'],
-      },
-    ]);
+  it('refuses Facebook when its login configuration is missing', async () => {
+    const saved = process.env.FACEBOOK_LOGIN_CONFIG_ID;
+    delete process.env.FACEBOOK_LOGIN_CONFIG_ID;
+    try {
+      expect((await startConnect('owner', 'facebook')).statusCode).toBe(503);
+    } finally {
+      process.env.FACEBOOK_LOGIN_CONFIG_ID = saved;
+    }
+  });
+
+  it('stores each assigned Page with the system-user token, then consumes the state', async () => {
+    const provider = stubFacebookPages({
+      pages: [
+        {
+          id: 'page-1',
+          name: 'Kinsopa Page',
+          tasks: ['CREATE_CONTENT'],
+          picture: { data: { url: 'https://img.test/page.png' } },
+        },
+        { id: 'page-2', name: 'No publish rights', tasks: ['MODERATE'] },
+      ],
+    });
 
     const started = await startConnect('owner', 'facebook');
     const state = new URL(started.json().authorizeUrl).searchParams.get('state')!;
@@ -216,11 +229,21 @@ describe('oauth connect', () => {
       .from(schema.socialAccounts)
       .where(eq(schema.socialAccounts.workspaceId, ids.workspace));
 
-    // Only the Page the user can publish to becomes an account.
+    // Only the Page the client can publish to becomes an account.
     expect(accounts).toHaveLength(1);
     expect(accounts[0]!.displayName).toBe('Kinsopa Page');
     expect(accounts[0]!.status).toBe('connected');
+    // The configuration issues a non-expiring token unless it is told otherwise.
     expect(accounts[0]!.tokenExpiresAt).toBeNull();
+
+    // Pages come from the business-scoped edge, and no Page access token is
+    // asked for: the SUAT is the credential that acts on the Page.
+    expect(provider.calls.some((call) => call.url.includes('/me/accounts'))).toBe(false);
+    const pagesCall = provider.calls.find((call) => call.url.includes('/me/assigned_pages'));
+    expect(pagesCall).toBeDefined();
+    expect(new URL(pagesCall!.url).searchParams.get('fields')).toBe(
+      'id,name,tasks,picture{url}',
+    );
 
     const [credential] = await db
       .select()
@@ -235,8 +258,13 @@ describe('oauth connect', () => {
         keyVersion: credential!.keyVersion,
       }),
     );
-    expect(bundle.accessToken).toBe('page-token-1');
-    expect(bundle.extra.pageId).toBe('page-1');
+    expect(bundle.accessToken).toBe('facebook-suat-token');
+    expect(bundle.extra).toMatchObject({
+      pageId: 'page-1',
+      loginType: 'facebook-unified',
+      configId: 'test-facebook-config-id',
+      clientBusinessId: 'client-business-2',
+    });
 
     // The same state cannot be replayed.
     const replay = await app.inject({
@@ -491,7 +519,50 @@ describe('oauth connect', () => {
     expect(updated!.tokenExpiresAt).toBeNull();
   });
 
-  it('does not try to refresh a Facebook Page token', async () => {
+  it('re-issues a Facebook token through the client business portfolio', async () => {
+    const [page] = await db
+      .select()
+      .from(schema.socialAccounts)
+      .where(
+        and(
+          eq(schema.socialAccounts.workspaceId, ids.workspace),
+          eq(schema.socialAccounts.platform, 'facebook'),
+        ),
+      );
+    expect(page).toBeDefined();
+
+    const calls: string[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (request: string | URL | Request) => {
+        calls.push(providerUrl(request));
+        return jsonResponse({ access_token: 'refreshed-facebook-suat' });
+      }),
+    );
+
+    const oauth = await import('../src/services/oauth.js');
+    expect(await oauth.refreshFacebookToken(page!.id)).toEqual({ expiresAt: null });
+    expect(calls[0]).toBe(
+      'https://graph.facebook.com/v27.0/client-business-2/system_user_access_tokens',
+    );
+
+    const [credential] = await db
+      .select()
+      .from(schema.socialCredentials)
+      .where(eq(schema.socialCredentials.socialAccountId, page!.id));
+    const bundle = JSON.parse(
+      openSealed({
+        ciphertext: credential!.ciphertext,
+        iv: credential!.iv,
+        authTag: credential!.authTag,
+        keyVersion: credential!.keyVersion,
+      }),
+    );
+    expect(bundle.accessToken).toBe('refreshed-facebook-suat');
+    expect(bundle.extra.pageId).toBe('page-1');
+  });
+
+  it('does not let one platform refresh the other platform token', async () => {
     const [page] = await db
       .select()
       .from(schema.socialAccounts)

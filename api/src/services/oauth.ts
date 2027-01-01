@@ -10,19 +10,32 @@ import { recordAudit } from './audit.js';
 /**
  * Connecting a social account: authorize → callback → stored tokens.
  *
- * Facebook keeps Meta's Facebook Login: the stored account is a Page and the
- * token is that Page's token. Instagram uses Meta's Instagram API with Unified
- * Login — the only Instagram setup Meta offers to apps created now. Its dialog
- * lets the user log in with Instagram (no Facebook Page anywhere), we receive a
- * Business Integration System User access token, and the Instagram professional
- * accounts the user shared are read from their business portfolio. Both paths
- * share the state row, the encrypted storage and the redirect handling; the
- * authorize URL, the token exchange and the identity lookup differ.
+ * Both Meta integrations are Facebook Login for Business configurations of the
+ * same Meta app, and each platform has its own configuration and its own flow:
+ *
+ * - Facebook is a configuration whose token type is a System-user access token
+ *   and whose assets are Facebook Pages. The stored account is a Page, and the
+ *   credential is the Business Integration System User access token (SUAT) that
+ *   acts on the Pages the client assigned to it — Meta returns no Page access
+ *   token on this path, so none is expected.
+ * - Instagram is the Instagram API with Unified Login: the user logs in with
+ *   Instagram (no Facebook Page anywhere), and the Instagram professional
+ *   accounts they shared are read from the business portfolio behind the same
+ *   kind of SUAT.
+ *
+ * Both paths share the state row, the encrypted storage and the redirect
+ * handling; the authorize URL, the token exchange and the identity lookup
+ * differ, and neither platform reads the other's configuration.
  */
 
-const GRAPH_VERSION = 'v23.0';
-const FACEBOOK_GRAPH_URL = `https://graph.facebook.com/${GRAPH_VERSION}`;
-const FACEBOOK_DIALOG_URL = `https://www.facebook.com/${GRAPH_VERSION}/dialog/oauth`;
+/** The Facebook Login for Business dialog both Meta flows open. */
+const FACEBOOK_DIALOG_URL = 'https://www.facebook.com/v23.0/dialog/oauth';
+/**
+ * Graph host for the Facebook Pages flow, pinned to the version Meta documents
+ * for it. Instagram keeps its own constant below: the two are separate on
+ * purpose, so bumping one flow's version cannot change the other's requests.
+ */
+const FACEBOOK_GRAPH_URL = 'https://graph.facebook.com/v27.0';
 
 /**
  * Instagram API with Unified Login. It is built on Facebook Login for Business:
@@ -35,6 +48,8 @@ const FACEBOOK_DIALOG_URL = `https://www.facebook.com/${GRAPH_VERSION}/dialog/oa
 const INSTAGRAM_GRAPH_URL = 'https://graph.facebook.com/v27.0';
 /** Marks a token bundle that belongs to Unified Login, not to a Page. */
 const INSTAGRAM_LOGIN_TYPE = 'instagram-unified';
+/** Marks a token bundle that is a Facebook Pages SUAT, not an Instagram one. */
+const FACEBOOK_LOGIN_TYPE = 'facebook-unified';
 
 export const OAUTH_PLATFORMS = ['facebook', 'instagram'] as const;
 export type OAuthPlatform = (typeof OAUTH_PLATFORMS)[number];
@@ -99,6 +114,18 @@ function instagramConfigId(): string {
 }
 
 /**
+ * The second configuration in the same Meta app: System-user access token, the
+ * Facebook Page asset, and the Page permissions. It is never the Instagram
+ * configuration — a configuration's assets and token type are fixed when it is
+ * created, so the two cannot be one.
+ */
+function facebookConfigId(): string {
+  const configId = process.env.FACEBOOK_LOGIN_CONFIG_ID?.trim();
+  if (!configId) throw unavailable('Facebook is not configured on this server yet.');
+  return configId;
+}
+
+/**
  * Creates a single-use state row and returns the provider's authorize URL. The
  * browser is sent there by the web app, so the signed-in request stays here.
  */
@@ -150,7 +177,11 @@ export async function startConnection(input: {
     params.set('config_id', instagramConfigId());
     params.set('prompt', 'login');
   } else {
-    params.set('scope', capabilities.scopes.join(','));
+    // Facebook asks for its Pages through its own configuration, so it sends
+    // config_id as well. A SUAT configuration requires the authorization code
+    // grant (already set above) and takes its permissions from the dashboard.
+    params.set('config_id', facebookConfigId());
+    params.set('prompt', 'login');
   }
 
   return { authorizeUrl: `${authorizeUrl}?${params.toString()}` };
@@ -162,10 +193,14 @@ interface TokenResponse {
   scope?: string;
 }
 
-interface PageNode {
+/**
+ * A Page assigned to the business integration system user. `access_token` is
+ * deliberately absent: Meta documents `tasks` and `permitted_tasks` on this edge
+ * and no Page token, and the SUAT is the credential that acts on the Page.
+ */
+interface AssignedPage {
   id: string;
   name: string;
-  access_token?: string;
   tasks?: string[];
   picture?: { data?: { url?: string } };
 }
@@ -181,7 +216,7 @@ interface ResolvedAccount {
   displayName: string;
   avatarUrl: string | null;
   accessToken: string;
-  /** Null when the provider token never expires (Facebook Page tokens). */
+  /** Null when the configuration issues a token that does not expire. */
   expiresAt: Date | null;
   /** Provider ids the future adapter needs, stored on the account and in the bundle. */
   metadata: Record<string, string>;
@@ -263,33 +298,34 @@ async function readGraph(response: Response, step: ProviderStep): Promise<Record
 }
 
 /**
- * Facebook: exchanges the code for a user token, then for a long-lived one. Page
- * tokens derived from a long-lived user token do not expire on their own.
+ * Facebook: the same Facebook Login for Business exchange Instagram uses, with
+ * the Facebook configuration's app credentials and the exact redirect URI the
+ * authorize request sent. The result is a Business Integration System User
+ * access token, not a user token, so there is no second exchange to make it
+ * long-lived — its lifetime is the configuration's.
  */
-async function exchangeFacebookCode(code: string): Promise<TokenResponse> {
+async function exchangeFacebookCode(code: string): Promise<SystemUserGrant> {
   const { clientId, clientSecret } = appCredentials('facebook');
-  const shortUrl = `${FACEBOOK_GRAPH_URL}/oauth/access_token?${new URLSearchParams({
+
+  const url = `${FACEBOOK_GRAPH_URL}/oauth/access_token?${new URLSearchParams({
     client_id: clientId,
-    redirect_uri: callbackUrl('facebook'),
     client_secret: clientSecret,
+    redirect_uri: callbackUrl('facebook'),
     code,
   })}`;
 
-  const short = (await readJson(await fetch(shortUrl))) as TokenResponse | null;
-  if (!short?.access_token) throw new Error('token exchange failed');
+  const token = (await readGraph(await fetch(url), 'token exchange')) as TokenResponse;
+  if (!token.access_token) throw new ProviderError('token exchange', null, null);
 
-  const longUrl = `${FACEBOOK_GRAPH_URL}/oauth/access_token?${new URLSearchParams({
-    grant_type: 'fb_exchange_token',
-    client_id: clientId,
-    client_secret: clientSecret,
-    fb_exchange_token: short.access_token,
-  })}`;
-
-  const long = (await readJson(await fetch(longUrl))) as TokenResponse | null;
-  return long?.access_token ? { ...short, ...long } : short;
+  const expiresIn = token.expires_in && token.expires_in > 0 ? token.expires_in : null;
+  return {
+    accessToken: token.access_token,
+    expiresAt: expiresIn ? new Date(Date.now() + expiresIn * 1000) : null,
+  };
 }
 
-interface InstagramGrant {
+/** What either Meta configuration hands back: one token, one lifetime. */
+interface SystemUserGrant {
   accessToken: string;
   /** Null when the App Dashboard configuration issues non-expiring tokens. */
   expiresAt: Date | null;
@@ -303,7 +339,7 @@ interface InstagramGrant {
  * request sent, so it is built from the same `callbackUrl` call. Leaving it out
  * makes Meta reject the code and the connection fails with no usable detail.
  */
-async function exchangeInstagramCode(code: string): Promise<InstagramGrant> {
+async function exchangeInstagramCode(code: string): Promise<SystemUserGrant> {
   const { clientId, clientSecret } = appCredentials('instagram');
 
   const url = `${INSTAGRAM_GRAPH_URL}/oauth/access_token?${new URLSearchParams({
@@ -323,18 +359,37 @@ async function exchangeInstagramCode(code: string): Promise<InstagramGrant> {
   };
 }
 
-async function fetchPages(accessToken: string): Promise<PageNode[]> {
-  const fields = 'id,name,access_token,tasks,picture{url}';
-  const response = await fetch(
-    `${FACEBOOK_GRAPH_URL}/me/accounts?${new URLSearchParams({
-      fields,
-      access_token: accessToken,
-      limit: '100',
-    })}`,
-  );
-  if (!response.ok) throw new Error('account lookup failed');
-  const body = (await readJson(response)) as { data?: PageNode[] } | null;
-  return body?.data ?? [];
+/**
+ * The token belongs to the client's business portfolio, so `/me` answers with the
+ * business integration system user, not a person. The Pages we may publish to are
+ * the ones the client assigned to that system user: Meta documents the
+ * `/{user-id}/assigned_pages` edge as "pages that are assigned to this business
+ * scoped user", and it is the only Pages edge documented for a business-scoped
+ * token. `/me/accounts` is the user-token edge and is not called here.
+ *
+ * The client business id is read alongside it: the SUAT is re-issued through it.
+ */
+async function fetchFacebookPages(
+  accessToken: string,
+): Promise<{ clientBusinessId: string; pages: AssignedPage[] }> {
+  const meUrl = `${FACEBOOK_GRAPH_URL}/me?${new URLSearchParams({
+    fields: 'client_business_id',
+    access_token: accessToken,
+  })}`;
+  const me = (await readGraph(await fetch(meUrl), 'account lookup')) as {
+    client_business_id?: string;
+  };
+
+  const pagesUrl = `${FACEBOOK_GRAPH_URL}/me/assigned_pages?${new URLSearchParams({
+    fields: 'id,name,tasks,picture{url}',
+    access_token: accessToken,
+    limit: '100',
+  })}`;
+  const body = (await readGraph(await fetch(pagesUrl), 'account lookup')) as {
+    data?: AssignedPage[];
+  };
+
+  return { clientBusinessId: me.client_business_id ?? '', pages: body.data ?? [] };
 }
 
 /**
@@ -364,19 +419,31 @@ async function fetchInstagramAccounts(
 }
 
 /**
- * One stored account per Page. A Page the user cannot publish to is skipped,
- * not an error.
+ * One stored account per Page the client assigned, all carrying the same SUAT:
+ * the token is scoped to the business portfolio, not to a single Page. A Page
+ * the client cannot publish to is skipped, not an error.
  */
-function resolveFacebookAccounts(pages: PageNode[]): ResolvedAccount[] {
-  return pages
-    .filter((page) => page.access_token && (!page.tasks || page.tasks.includes('CREATE_CONTENT')))
+function resolveFacebookPages(input: {
+  grant: SystemUserGrant;
+  clientBusinessId: string;
+  pages: AssignedPage[];
+}): ResolvedAccount[] {
+  const configId = process.env.FACEBOOK_LOGIN_CONFIG_ID?.trim() ?? '';
+
+  return input.pages
+    .filter((page) => page.id && (!page.tasks || page.tasks.includes('CREATE_CONTENT')))
     .map((page) => ({
       externalId: page.id,
       displayName: page.name,
       avatarUrl: page.picture?.data?.url ?? null,
-      accessToken: page.access_token as string,
-      expiresAt: null,
-      metadata: { pageId: page.id },
+      accessToken: input.grant.accessToken,
+      expiresAt: input.grant.expiresAt,
+      metadata: {
+        pageId: page.id,
+        loginType: FACEBOOK_LOGIN_TYPE,
+        configId,
+        ...(input.clientBusinessId ? { clientBusinessId: input.clientBusinessId } : {}),
+      },
     }));
 }
 
@@ -385,7 +452,7 @@ function resolveFacebookAccounts(pages: PageNode[]): ResolvedAccount[] {
  * several, and the single token covers all of them.
  */
 function resolveInstagramAccounts(input: {
-  grant: InstagramGrant;
+  grant: SystemUserGrant;
   clientBusinessId: string;
   accounts: AssignedInstagramAccount[];
 }): ResolvedAccount[] {
@@ -586,9 +653,15 @@ async function runComplete(input: {
     // The token carries every permission the App Dashboard configuration asks for.
     scope = PLATFORM_CAPABILITIES.instagram.scopes.join(' ');
   } else {
-    const token = await exchangeFacebookCode(input.code);
-    accounts = resolveFacebookAccounts(await fetchPages(token.access_token as string));
-    scope = token.scope ?? PLATFORM_CAPABILITIES[platform].scopes.join(' ');
+    const grant = await exchangeFacebookCode(input.code);
+    const assigned = await fetchFacebookPages(grant.accessToken);
+    accounts = resolveFacebookPages({
+      grant,
+      clientBusinessId: assigned.clientBusinessId,
+      pages: assigned.pages,
+    });
+    // The token carries every permission the configuration asks for.
+    scope = PLATFORM_CAPABILITIES.facebook.scopes.join(' ');
   }
 
   if (accounts.length === 0) {
@@ -673,6 +746,103 @@ export async function refreshInstagramToken(
 
   if (!response.ok || !refreshed?.access_token) {
     // The provider refused the token: the user has to sign in to Instagram again.
+    await db
+      .update(socialAccounts)
+      .set({ status: 'reconnect_needed', lastCheckedAt: new Date(), updatedAt: new Date() })
+      .where(eq(socialAccounts.id, accountId));
+    return null;
+  }
+
+  const expiresIn = refreshed.expires_in && refreshed.expires_in > 0 ? refreshed.expires_in : null;
+  const expiresAt = expiresIn ? new Date(Date.now() + expiresIn * 1000) : null;
+  const sealed = seal(
+    JSON.stringify({
+      ...bundle,
+      accessToken: refreshed.access_token,
+      expiresAt: expiresAt?.toISOString() ?? null,
+    }),
+  );
+
+  await db.transaction(async (tx) => {
+    await tx
+      .update(socialCredentials)
+      .set({ ...sealed, updatedAt: new Date() })
+      .where(eq(socialCredentials.socialAccountId, accountId));
+    await tx
+      .update(socialAccounts)
+      .set({
+        tokenExpiresAt: expiresAt,
+        status: 'connected',
+        lastCheckedAt: new Date(),
+        updatedAt: new Date(),
+      })
+      .where(eq(socialAccounts.id, accountId));
+  });
+
+  return { expiresAt };
+}
+
+/**
+ * Re-issues a stored Facebook SUAT through the Business Integration System User
+ * Access Token API, using the client business id captured at connect time. Like
+ * the Instagram one it only has work to do when the configuration sets an
+ * expiry; a non-expiring token is reported as such. Returns null when the account
+ * has to be connected again.
+ *
+ * Deliberately a separate function from `refreshInstagramToken`: the two
+ * platforms hold separate accounts, separate configurations and separate token
+ * bundles, so a change to one must not be able to affect the other.
+ */
+export async function refreshFacebookToken(
+  accountId: string,
+): Promise<{ expiresAt: Date | null } | null> {
+  const [row] = await db
+    .select({
+      platform: socialAccounts.platform,
+      ciphertext: socialCredentials.ciphertext,
+      iv: socialCredentials.iv,
+      authTag: socialCredentials.authTag,
+      keyVersion: socialCredentials.keyVersion,
+    })
+    .from(socialAccounts)
+    .innerJoin(socialCredentials, eq(socialCredentials.socialAccountId, socialAccounts.id))
+    .where(eq(socialAccounts.id, accountId));
+
+  if (!row || row.platform !== 'facebook') return null;
+
+  const bundle = JSON.parse(
+    open({
+      ciphertext: row.ciphertext,
+      iv: row.iv,
+      authTag: row.authTag,
+      keyVersion: row.keyVersion,
+    }),
+  ) as { accessToken?: string; extra?: Record<string, string> } & Record<string, unknown>;
+
+  const clientBusinessId = bundle.extra?.clientBusinessId;
+  // An account stored by the retired user-token flow has no business portfolio to
+  // re-issue it, and a Page token could not be refreshed here either.
+  if (!bundle.accessToken || bundle.extra?.loginType !== FACEBOOK_LOGIN_TYPE) return null;
+  if (!clientBusinessId) return null;
+
+  const { clientId, clientSecret } = appCredentials('facebook');
+  const response = await fetch(
+    `${FACEBOOK_GRAPH_URL}/${clientBusinessId}/system_user_access_tokens`,
+    {
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        // App access token: the business portfolio belongs to the client.
+        access_token: `${clientId}|${clientSecret}`,
+        fetch_only: 'true',
+        scope: PLATFORM_CAPABILITIES.facebook.scopes.join(','),
+      }),
+    },
+  );
+  const refreshed = (await readJson(response)) as TokenResponse | null;
+
+  if (!response.ok || !refreshed?.access_token) {
+    // The provider refused the token: the user has to connect Facebook again.
     await db
       .update(socialAccounts)
       .set({ status: 'reconnect_needed', lastCheckedAt: new Date(), updatedAt: new Date() })
