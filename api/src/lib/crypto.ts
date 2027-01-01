@@ -5,7 +5,7 @@ import {
   timingSafeEqual,
   createHmac,
 } from 'node:crypto';
-import { env, tokenEncryptionConfigured } from '../env.js';
+import { decodeTokenEncryptionKey, env } from '../env.js';
 
 const ALGORITHM = 'aes-256-gcm';
 
@@ -17,17 +17,13 @@ export interface SealedValue {
 }
 
 function loadKey(): Buffer {
-  if (!tokenEncryptionConfigured) {
+  if (!env.TOKEN_ENCRYPTION_KEY) {
     throw new Error(
       'TOKEN_ENCRYPTION_KEY is not set. Social tokens cannot be stored or read without it.',
     );
   }
-  const raw = env.TOKEN_ENCRYPTION_KEY as string;
-  const key = /^[0-9a-fA-F]{64}$/.test(raw)
-    ? Buffer.from(raw, 'hex')
-    : Buffer.from(raw, 'base64');
-
-  if (key.length !== 32) {
+  const key = decodeTokenEncryptionKey(env.TOKEN_ENCRYPTION_KEY);
+  if (!key) {
     throw new Error(
       'TOKEN_ENCRYPTION_KEY must be 32 bytes, encoded as 64 hex characters or base64.',
     );
