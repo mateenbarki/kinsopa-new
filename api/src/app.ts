@@ -167,6 +167,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
     app.log.info(
       {
         build: env.BUILD_REVISION,
+        execPath: process.execPath,
         ffmpeg: mediaTools.ffmpeg,
         ffprobe: mediaTools.ffprobe,
         path: process.env.PATH ?? '',
@@ -177,6 +178,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
     app.log.error(
       {
         build: env.BUILD_REVISION,
+        execPath: process.execPath,
         missing: missingMediaTools,
         mediaTools,
         path: process.env.PATH ?? '',

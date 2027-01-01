@@ -33,6 +33,18 @@ export interface MediaToolStatus {
   version: string | null;
   /** Where the binary was found; null when it is nowhere on this host. */
   path: string | null;
+  /**
+   * Why the check failed, when it did. `not_found` with `path: null` means the
+   * binary is not in the image; an errno such as `ENOENT` or `EACCES` with a
+   * `path` means it is there but cannot be executed (a missing shared library
+   * reports `ENOENT` too, which is why the two are reported separately).
+   */
+  error: string | null;
+}
+
+/** Where to look when `PATH` does not resolve a binary. Injectable for tests. */
+export interface LocateOptions {
+  searchDirs?: readonly string[];
 }
 
 export type MediaToolsStatus = Record<MediaToolName, MediaToolStatus>;
@@ -47,7 +59,7 @@ const FALLBACK_DIRS = ['/usr/bin', '/usr/local/bin', '/bin', '/usr/local/sbin', 
  * `command -v` in a shell, then the fixed locations. The shell is called by
  * absolute path because the lookup must not itself depend on `PATH`.
  */
-async function locateTool(name: MediaToolName): Promise<string | null> {
+async function locateTool(name: MediaToolName, options: LocateOptions = {}): Promise<string | null> {
   try {
     const { stdout } = await execFileAsync('/bin/sh', ['-c', `command -v ${name}`], {
       timeout: TOOL_CHECK_TIMEOUT_MS,
@@ -60,7 +72,7 @@ async function locateTool(name: MediaToolName): Promise<string | null> {
     // No shell, or nothing on PATH: the fixed locations below still apply.
   }
 
-  for (const dir of FALLBACK_DIRS) {
+  for (const dir of options.searchDirs ?? FALLBACK_DIRS) {
     const candidate = path.join(dir, name);
     try {
       await access(candidate, constants.X_OK);
@@ -72,9 +84,9 @@ async function locateTool(name: MediaToolName): Promise<string | null> {
   return null;
 }
 
-async function checkTool(name: MediaToolName): Promise<MediaToolStatus> {
-  const resolved = await locateTool(name);
-  if (!resolved) return { available: false, version: null, path: null };
+async function checkTool(name: MediaToolName, options: LocateOptions = {}): Promise<MediaToolStatus> {
+  const resolved = await locateTool(name, options);
+  if (!resolved) return { available: false, version: null, path: null, error: 'not_found' };
 
   try {
     const { stdout } = await execFileAsync(resolved, ['-version'], {
@@ -83,16 +95,21 @@ async function checkTool(name: MediaToolName): Promise<MediaToolStatus> {
     });
     const firstLine = stdout.split('\n')[0]?.trim() ?? '';
     const version = firstLine.match(/^(\S+) version (\S+)/)?.[2] ?? null;
-    return { available: true, version, path: resolved };
-  } catch {
-    // Found but not runnable: a broken binary, or a file that is not executable.
-    return { available: false, version: null, path: resolved };
+    return { available: true, version, path: resolved, error: null };
+  } catch (error) {
+    // Found but not runnable: a broken binary, a file that is not executable, or
+    // a shared library missing from the image. The errno names which.
+    const failure = error as NodeJS.ErrnoException;
+    return { available: false, version: null, path: resolved, error: failure.code ?? 'not_runnable' };
   }
 }
 
 /** Runs both binaries once and reports what is on this host. */
-export async function checkMediaTools(): Promise<MediaToolsStatus> {
-  const [ffmpeg, ffprobe] = await Promise.all([checkTool('ffmpeg'), checkTool('ffprobe')]);
+export async function checkMediaTools(options: LocateOptions = {}): Promise<MediaToolsStatus> {
+  const [ffmpeg, ffprobe] = await Promise.all([
+    checkTool('ffmpeg', options),
+    checkTool('ffprobe', options),
+  ]);
   return { ffmpeg, ffprobe };
 }
 
@@ -105,8 +122,13 @@ const located = new Map<MediaToolName, string | null>();
  * instead of a path that never existed.
  */
 export async function mediaToolCommand(name: MediaToolName): Promise<string> {
-  if (!located.has(name)) located.set(name, await locateTool(name));
-  return located.get(name) ?? name;
+  // A failed lookup is not remembered: a binary that was not visible at one
+  // moment must not make every later call report it as "not installed".
+  const known = located.get(name);
+  if (known) return known;
+  const resolved = await locateTool(name);
+  located.set(name, resolved);
+  return resolved ?? name;
 }
 
 let cached: MediaToolsStatus | null = null;

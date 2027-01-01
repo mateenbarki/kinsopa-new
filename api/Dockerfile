@@ -64,6 +64,14 @@ RUN mkdir -p /tmp/kinsopa-media && chown -R kinsopa:kinsopa /tmp/kinsopa-media
 USER kinsopa
 WORKDIR /app/api
 
+# Checked again as the user the server actually runs as: the install above ran as
+# root, and an image whose binaries only work for root would otherwise deploy and
+# fail on the first upload with "ffprobe is not installed".
+RUN command -v ffmpeg \
+  && command -v ffprobe \
+  && ffmpeg -version >/dev/null \
+  && ffprobe -version >/dev/null
+
 EXPOSE 8787
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \

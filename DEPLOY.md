@@ -36,7 +36,11 @@ Create a PostgreSQL 16 database (a Northflank add-on works) and keep its connect
    checks both at startup, logs `media tools ready` with both paths and versions — or an error
    naming the missing binary and the `PATH` the process got — and reports the same result under
    `mediaTools` on `GET /healthz`. `path: null` means the binary is not in the image at all;
-   `available: false` with a path means it is there but will not run.
+   `available: false` with a path means it is there but will not run, and `error` names why
+   (`ENOENT` for a missing shared library or interpreter, `EACCES` for a file that is not
+   executable). The build checks both binaries twice: once after `apk add`, and again after
+   `USER kinsopa`, so an image whose binaries only work for root fails the build instead of
+   deploying.
    Browser uploads use `PUT /v1/media/part` on the API origin, so CORS allows `PUT` with
    `content-type` and `authorization` from the origins in `WEB_ORIGIN`. Wildcards in `WEB_ORIGIN`
    are ignored. An `AccessDenied` from R2 is still an R2 authorization problem and is not changed
@@ -73,16 +77,21 @@ and the API's own startup check inside the image as the image's user — includi
 **The deployed container** — the only evidence that production works:
 
 1. `GET https://api.kinsopa.com/healthz` must show `mediaTools.ffmpeg` and `mediaTools.ffprobe` as
-   `{"available": true, "version": "…", "path": "/usr/bin/ffmpeg"}`.
+   `{"available": true, "version": "…", "path": "/usr/bin/ffmpeg", "error": null}`, and
+   `runtime.execPath` / `runtime.path` as the Node binary and `PATH` that container actually got.
 2. The container's start log must contain `media tools ready` with both paths and versions. The
-   error line, if any, names the missing binary and the `PATH` the process was given.
+   error line, if any, names the missing binary, the `PATH` the process was given and
+   `process.execPath`.
 3. `build.revision` on `/healthz` identifies the image. `unknown` means the service is running an
    image built without `--build-arg BUILD_REVISION=…`; a revision older than the commit that added
    the binaries means the deploy did not pick up the new image — rebuild and redeploy the API
    service on Northflank with Dockerfile `api/Dockerfile` and context `/`.
 4. An upload that then fails with `ffprobe is not installed` while `/healthz` reports it available
-   is a different fault: the code path resolved a path the process cannot execute, which the
-   `path` field above names.
+   is a different fault: the code path resolved a path the process cannot execute. The upload log
+   then has `media.ffprobe_unavailable` with the command that was spawned (`command`, and whether
+   it was `resolved` to an absolute path), the `code` and `syscall` of the failure, `execPath` and
+   the `PATH`. A bare `command` means the lookup found nothing; an absolute one means the file is
+   there but `execFile` could not start it.
 
 ## Billing (Polar)
 
