@@ -348,7 +348,7 @@ export const PLATFORM_CAPABILITIES: Record<PlatformKey, PlatformCapabilities> = 
     permissions: ['Read your profile nickname and avatar', 'Upload and post videos'],
     approvalRequirement:
       'Unaudited TikTok apps can only post privately (SELF_ONLY). Public posting needs TikTok approval.',
-    live: false,
+    live: true,
     envKeys: ['TIKTOK_CLIENT_KEY', 'TIKTOK_CLIENT_SECRET'],
     text: {
       maxChars: 2200,
