@@ -9,6 +9,8 @@
  * data volume.
  */
 
+import { mkdir, mkdtemp } from 'node:fs/promises';
+import path from 'node:path';
 import { env } from '../env.js';
 
 /**
@@ -27,6 +29,20 @@ export function safeProfile(profile: string): string {
 /** Absolute scratch root. Read lazily so tests can set MEDIA_TMP_DIR first. */
 export function scratchRoot(): string {
   return env.MEDIA_TMP_DIR;
+}
+
+/**
+ * A new, uniquely named directory under the scratch root. The caller removes it
+ * in a `finally`.
+ *
+ * The root is created on every call rather than once at boot or in the image: a
+ * container's temp filesystem may be mounted empty over it, or cleared while the
+ * process runs. Both steps are safe to run concurrently.
+ */
+export async function createScratchDir(prefix: string): Promise<string> {
+  const root = scratchRoot();
+  await mkdir(root, { recursive: true });
+  return mkdtemp(path.join(root, prefix));
 }
 
 const MIME_EXTENSIONS: Record<string, string> = {

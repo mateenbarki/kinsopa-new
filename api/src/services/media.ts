@@ -17,7 +17,7 @@
  * route already received, and everything else streams.
  */
 
-import { mkdtemp, rm, stat } from 'node:fs/promises';
+import { rm, stat } from 'node:fs/promises';
 import path from 'node:path';
 import type { Readable } from 'node:stream';
 import { randomUUID } from 'node:crypto';
@@ -41,7 +41,7 @@ import {
   safeExtension,
   setPhase,
 } from '../media/diagnostics.js';
-import { extensionForMime, renderProfileKey, scratchRoot } from '../media/paths.js';
+import { createScratchDir, extensionForMime, renderProfileKey } from '../media/paths.js';
 import { assertProbeMatchesDeclaration, probeMedia } from '../media/probe.js';
 import { renderImage, renderVideo, type RatioMode } from '../media/process.js';
 import { mediaPublicUrl, partUploadUrl, requirePartToken } from '../media/sign.js';
@@ -380,7 +380,7 @@ export async function completeUpload(input: {
     // ffprobe reads a file, so the object is fetched into scratch space. The
     // bucket stays the only copy: the row says "ready" only once these bytes
     // have been read, and the scratch directory is removed either way.
-    const scratch = await mkdtemp(path.join(scratchRoot(), 'upload-'));
+    const scratch = await createScratchDir('upload-');
     try {
       const filePath = path.join(scratch, 'original');
       const found = await store.downloadToFile(row.storageKey, filePath);
@@ -658,7 +658,7 @@ export async function renderAssetFor(input: {
   }
   if (cached) await db.delete(mediaRenders).where(eq(mediaRenders.id, cached.id));
 
-  const scratch = await mkdtemp(path.join(env.MEDIA_TMP_DIR, 'render-'));
+  const scratch = await createScratchDir('render-');
   try {
     const sourcePath = path.join(scratch, 'source');
     const found = await mediaStore().downloadToFile(row.storageKey, sourcePath);
