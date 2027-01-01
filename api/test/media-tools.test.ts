@@ -8,7 +8,9 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { eq, inArray } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
 
-const { checkMediaTools } = await import('../src/media/tools.js');
+const { checkMediaTools, mediaToolCommand, refreshMediaTools, resetMediaToolCache } = await import(
+  '../src/media/tools.js'
+);
 const { buildApp } = await import('../src/app.js');
 const { closeDatabase, db } = await import('../src/db/client.js');
 const { users, workspaces } = await import('../src/db/schema.js');
@@ -39,6 +41,33 @@ describe('media tools', () => {
     expect(tools.ffprobe.version).toMatch(/^\d+\./);
   });
 
+  it('resolves each binary to an absolute path', async () => {
+    const tools = await checkMediaTools();
+    // The reported path is what an operator checks in a container: a bare name
+    // would hide which file actually ran.
+    expect(tools.ffmpeg.path).toMatch(/^\//);
+    expect(tools.ffprobe.path).toMatch(/^\//);
+    expect(await mediaToolCommand('ffprobe')).toBe(tools.ffprobe.path);
+  });
+
+  it('still finds the binaries when PATH does not contain their directory', async () => {
+    const original = process.env.PATH;
+    try {
+      // A container whose PATH was overridden: `command -v` finds nothing, the
+      // files are still installed. This must not read as a missing package.
+      process.env.PATH = '';
+      resetMediaToolCache();
+      const tools = await refreshMediaTools();
+      expect(tools.ffmpeg.available).toBe(true);
+      expect(tools.ffprobe.available).toBe(true);
+      expect(tools.ffprobe.path).toMatch(/^\/(usr\/)?(local\/)?bin\/ffprobe$/);
+    } finally {
+      process.env.PATH = original;
+      resetMediaToolCache();
+      await refreshMediaTools();
+    }
+  });
+
   it('reports the startup check on /healthz', async () => {
     const response = await app.inject({ method: 'GET', url: '/healthz' });
     const body = response.json();
@@ -46,5 +75,7 @@ describe('media tools', () => {
       ffmpeg: { available: true },
       ffprobe: { available: true },
     });
+    // Which build answers: `unknown` unless the image was stamped at build time.
+    expect(typeof body.build.revision).toBe('string');
   });
 });

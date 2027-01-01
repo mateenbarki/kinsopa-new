@@ -20,6 +20,7 @@ import type { RenderProfile } from '@kinsopa/shared';
 import { env } from '../env.js';
 import { ApiError, badRequest, unavailable } from '../lib/errors.js';
 import { probeMedia } from './probe.js';
+import { mediaToolCommand } from './tools.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -41,14 +42,19 @@ export interface RenderedVideo {
   sizeBytes: number;
 }
 
-/** Runs a media tool and turns a non-zero exit into a user-readable ApiError. */
-async function run(command: string, args: string[], timeout: number): Promise<void> {
+/**
+ * Runs a media tool and turns a non-zero exit into a user-readable ApiError.
+ * `ffmpeg` is looked up once and called by absolute path, so a PATH without
+ * /usr/bin is not mistaken for a missing package.
+ */
+async function run(tool: string, args: string[], timeout: number): Promise<void> {
+  const command = tool === 'ffmpeg' ? await mediaToolCommand('ffmpeg') : tool;
   try {
     await execFileAsync(command, args, { timeout, maxBuffer: 16 * 1024 * 1024 });
   } catch (error) {
     const failure = error as NodeJS.ErrnoException & { killed?: boolean; stderr?: string };
     if (failure.code === 'ENOENT') {
-      throw unavailable(`This server cannot process media files: ${command} is not installed.`);
+      throw unavailable(`This server cannot process media files: ${tool} is not installed.`);
     }
     if (failure.killed) {
       throw new ApiError(422, 'media_processing_timeout', 'That file took too long to process.');

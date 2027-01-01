@@ -23,12 +23,31 @@ WORKDIR /app
 ENV NODE_ENV=production
 ENV PORT=8787
 
-# ffmpeg (and the ffprobe binary shipped in the same package) inspect and render
-# uploaded media. Installed in the runtime stage so the binaries exist in the
-# image that actually serves requests, not only during the build.
+# Which build this is: `docker build --build-arg BUILD_REVISION=$(git rev-parse --short HEAD)`.
+# The API reports it on /healthz, so a deployed container can be matched to a
+# commit instead of assumed to be current.
+ARG BUILD_REVISION=unknown
+LABEL org.opencontainers.image.revision=${BUILD_REVISION}
+ENV BUILD_REVISION=${BUILD_REVISION}
+
+# The binaries are looked up by name first, so /usr/bin must be on PATH. The base
+# image already sets this; it is stated here so a later base-image change cannot
+# silently drop it. The API also falls back to absolute paths when PATH is
+# overridden at run time.
+ENV PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+
+# ffmpeg inspects and renders uploaded media, and the same package ships ffprobe.
+# Both are installed in the runtime stage — the stage that actually serves
+# requests, not only during the build — and asserted here, so an image that
+# cannot find them fails the build instead of deploying and failing on the first
+# upload. The `command -v` lines print the resolved paths into the build log.
 RUN apk add --no-cache ffmpeg \
-  && ffmpeg -version >/dev/null \
-  && ffprobe -version >/dev/null
+  && command -v ffmpeg \
+  && command -v ffprobe \
+  && test -x /usr/bin/ffmpeg \
+  && test -x /usr/bin/ffprobe \
+  && ffmpeg -version | head -n 1 \
+  && ffprobe -version | head -n 1
 
 RUN addgroup -S kinsopa && adduser -S kinsopa -G kinsopa
 

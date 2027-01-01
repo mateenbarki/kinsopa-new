@@ -10,6 +10,7 @@ import { execFile } from 'node:child_process';
 import { open } from 'node:fs/promises';
 import { promisify } from 'node:util';
 import { ApiError, badRequest, unavailable } from '../lib/errors.js';
+import { mediaToolCommand } from './tools.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -172,8 +173,10 @@ function numberOf(value: string | undefined): number | null {
 async function runFfprobe(filePath: string, demuxer: string | null): Promise<FfprobeOutput> {
   let stdout: string;
   try {
+    // Resolved to an absolute path: a PATH without /usr/bin must not read as a
+    // missing package (see `tools.ts`).
     const result = await execFileAsync(
-      'ffprobe',
+      await mediaToolCommand('ffprobe'),
       [
         '-v',
         'error',
