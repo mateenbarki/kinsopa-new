@@ -50,6 +50,7 @@ import {
   countClassB,
   mediaStore,
   originalObjectKey,
+  publishingMediaStore,
   renderObjectKey,
 } from '../media/storage.js';
 import { scrub } from '../publish/adapters/http.js';
@@ -494,18 +495,11 @@ export async function mediaStreamFor(
  * The link a platform downloads. With R2 the object is served by Cloudflare under
  * a presigned URL that lives for `MEDIA_SIGNED_URL_TTL_SECONDS` — six hours by
  * default, because a provider may fetch a video long after the publish call
- * returned. Without R2 the API's own signed route stands in for it.
+ * returned. There is no local stand-in: a server without a bucket reports that
+ * publishing cannot run, rather than handing out a link to its own disk.
  */
-async function publishUrlFor(input: {
-  key: string;
-  assetId: string;
-  variant: string;
-}): Promise<string> {
-  const store = mediaStore();
-  if (store.backend === 'r2') {
-    return store.presignGet(input.key, env.MEDIA_SIGNED_URL_TTL_SECONDS);
-  }
-  return mediaPublicUrl({ assetId: input.assetId, variant: input.variant });
+async function publishUrlFor(input: { key: string }): Promise<string> {
+  return publishingMediaStore().presignGet(input.key, env.MEDIA_SIGNED_URL_TTL_SECONDS);
 }
 
 /**
@@ -528,6 +522,10 @@ export async function renderAssetFor(input: {
   kind: MediaKind;
   fit: 'crop' | 'pad' | null;
 }): Promise<RenderedAsset> {
+  // The destination is checked before anything is downloaded or rendered: with
+  // no bucket there is nowhere to put the object, and no local copy is made.
+  publishingMediaStore();
+
   const row = await loadAsset(input.assetId);
   if (row.workspaceId !== input.workspaceId) throw notFound('Media not found.');
   if (row.status !== 'ready') {
@@ -573,7 +571,7 @@ export async function renderAssetFor(input: {
     });
     return {
       key: object.key,
-      url: await publishUrlFor({ key: object.key, assetId: row.id, variant: profileKey }),
+      url: await publishUrlFor({ key: object.key }),
       mime: object.mime,
       width: object.width,
       height: object.height,
@@ -636,7 +634,7 @@ export async function renderAssetFor(input: {
       profile: profileKey,
       extension,
     });
-    await mediaStore().putFile({
+    await publishingMediaStore().putFile({
       key: storageKey,
       filePath: outPath,
       mime: profile.mime,

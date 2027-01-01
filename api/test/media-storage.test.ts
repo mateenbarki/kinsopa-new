@@ -34,7 +34,13 @@ import {
 } from '../src/db/schema.js';
 import { env, type R2Config } from '../src/env.js';
 import { createR2Store } from '../src/media/r2.js';
-import { originalObjectKey, setMediaStore } from '../src/media/storage.js';
+import {
+  mediaStore,
+  originalObjectKey,
+  publishingMediaStore,
+  setMediaStore,
+  type MediaStore,
+} from '../src/media/storage.js';
 import {
   holdObjectForJob,
   releaseJobObjects,
@@ -502,5 +508,61 @@ describe('temporary media lifecycle', () => {
       .from(mediaObjects)
       .where(eq(mediaObjects.workspaceId, state.workspaceId));
     expect(objects.every((row) => row.workspaceId === state.workspaceId)).toBe(true);
+  });
+});
+
+describe('without a bucket', () => {
+  it('refuses publishing media instead of writing it to local disk', async () => {
+    let localWrites = 0;
+    const localStore: MediaStore = {
+      backend: 'local',
+      async putFile() {
+        localWrites += 1;
+      },
+      async getStream() {
+        return null;
+      },
+      async downloadToFile() {
+        return false;
+      },
+      async presignGet() {
+        throw new Error('no bucket to sign against');
+      },
+      async deleteObject() {},
+    };
+
+    setMediaStore(localStore);
+    try {
+      expect(() => publishingMediaStore()).toThrow(/not configured/);
+
+      // The user's own uploads still have a fallback store...
+      expect(mediaStore().backend).toBe('local');
+
+      // ...but a publish is refused before anything is rendered or stored.
+      const post = await newPost();
+      const job = await createJob(post.postId, post.variantId, 'queued');
+      await expect(
+        renderAssetFor({
+          workspaceId: state.workspaceId,
+          postId: post.postId,
+          jobId: job,
+          variantId: post.variantId,
+          assetId: state.assetId,
+          platform: 'facebook',
+          postType: 'image',
+          kind: 'image',
+          fit: null,
+        }),
+      ).rejects.toMatchObject({ statusCode: 503, code: 'media_storage_unavailable' });
+      expect(localWrites).toBe(0);
+
+      const temporary = await db
+        .select()
+        .from(mediaObjects)
+        .where(eq(mediaObjects.workspaceId, state.workspaceId));
+      expect(temporary.some((row) => row.postId === post.postId)).toBe(false);
+    } finally {
+      setMediaStore(store);
+    }
   });
 });

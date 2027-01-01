@@ -65,11 +65,16 @@ That yields the access key id and secret. The account id is on the R2 overview p
 | `MEDIA_SIGNED_URL_TTL_SECONDS` | no | presigned link lifetime, default `21600` (6 h) |
 | `R2_TEMP_RETENTION_HOURS` | no | default `24`; must match the lifecycle rule |
 | `R2_DELETE_MAX_ATTEMPTS` | no | default `8` |
-| `MEDIA_DIR` | no | local staging only (parts, joined upload, scratch), default `/data/media` |
+| `MEDIA_DIR` | no | local staging (parts, joined upload) and the fallback store for **uploaded originals only**; publishing media never lands here. Default `/data/media` |
 | `MEDIA_TMP_DIR` | no | ffmpeg scratch, default `/tmp/kinsopa-media` |
 
-Credentials belong in the API's secret store only. With them missing the API still boots, keeps
-media on local disk and logs a warning at startup — fine for development, not for a deploy.
+Credentials belong in the API's secret store only, never in a file in the repository.
+
+With them missing the API still boots and keeps **uploaded originals** under `MEDIA_DIR`, and it
+logs a warning at startup. Publishing media does not fall back to that disk: a publish fails with
+`Publishing media storage is not configured on this server.` (`503 media_storage_unavailable`)
+before anything is rendered, and nothing is written under `tmp/` locally. That is deliberate —
+provider media must be reachable by the provider, and a local copy is not.
 
 ## 5. What the code does with the bucket
 
@@ -106,9 +111,14 @@ workspace has been deleted.
 
 ## 7. Remaining manual steps
 
+Production runs on **Northflank**, which this repository cannot reach: these steps are done in the
+Northflank console and the Cloudflare dashboard, by hand.
+
 1. Create the bucket, the API token and the `tmp/` lifecycle rule (sections 1–3).
-2. Put the four `R2_*` values in the API's environment.
-3. Restart the API and check `GET /healthz`: `media.backend` must read `r2`.
+2. Add the four `R2_*` values to the API service's secret/environment variables on Northflank
+   (see `DEPLOY.md`), not to any file in the repository.
+3. Release so the migration job (`node dist/db/migrate.js`) applies `api/drizzle/0004_*.sql`,
+   then check `GET https://api.kinsopa.com/healthz`: `media.backend` must read `r2`.
 4. Publish one image post and confirm in the Cloudflare dashboard that the object appears under
    `tmp/…` and disappears once the destination is done.
 5. Nothing else: no CORS rule (the bucket is never called from a browser), no public domain, no

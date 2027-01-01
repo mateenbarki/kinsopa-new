@@ -7,7 +7,7 @@ import { mediaAssets } from '../db/schema.js';
 import { env } from '../env.js';
 import { notFound } from '../lib/errors.js';
 import { extensionForMime } from '../media/paths.js';
-import { countClassB, mediaStore } from '../media/storage.js';
+import { countClassB, publishingMediaStore } from '../media/storage.js';
 import { cleanupUnreferencedAssets, mediaFactsFor, renderAssetFor } from '../services/media.js';
 import { scrub } from './adapters/http.js';
 import type { PreparedMedia } from './adapters/types.js';
@@ -159,7 +159,7 @@ export async function prepareMedia(input: {
           const dir = await mkdtemp(path.join(env.MEDIA_TMP_DIR, 'publish-'));
           scratchDirs.push(dir);
           const destination = path.join(dir, `media${extensionForMime(rendered.mime)}`);
-          const found = await mediaStore().downloadToFile(rendered.key, destination);
+          const found = await publishingMediaStore().downloadToFile(rendered.key, destination);
           if (!found) {
             throw notFound('That media file is no longer available. Publish it again.');
           }

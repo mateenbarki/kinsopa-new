@@ -29,7 +29,7 @@ import type { PlatformKey } from '@kinsopa/shared';
 import { db } from '../db/client.js';
 import { mediaObjectRefs, mediaObjects } from '../db/schema.js';
 import { env } from '../env.js';
-import { mediaStore, countClassA, isTempObjectKey } from '../media/storage.js';
+import { mediaStore, countClassA, isTempObjectKey, publishingMediaStore } from '../media/storage.js';
 import { scrub } from './adapters/http.js';
 
 export interface LifecycleLogger {
@@ -177,7 +177,6 @@ async function deleteObjects(
   log: LifecycleLogger,
 ): Promise<DeleteOutcome> {
   const outcome: DeleteOutcome = { deleted: 0, failed: 0 };
-  const store = mediaStore();
 
   for (const row of rows) {
     const now = new Date();
@@ -187,7 +186,9 @@ async function deleteObjects(
       .where(eq(mediaObjects.id, row.id));
 
     try {
-      await store.deleteObject(row.key);
+      // Resolved per row, inside the try: a server without a bucket records a
+      // retryable failure instead of aborting the whole sweep.
+      await publishingMediaStore().deleteObject(row.key);
       countClassA();
       await db
         .update(mediaObjects)

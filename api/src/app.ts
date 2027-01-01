@@ -147,8 +147,9 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
     app.log.info({ backend: mediaStorageBackend() }, 'publishing media storage ready');
   } else {
     app.log.warn(
-      'R2 is not configured: uploaded and publishing media is kept under MEDIA_DIR on this host. ' +
-        'Set R2_ACCOUNT_ID, R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY and R2_BUCKET_NAME to store it in Cloudflare R2.',
+      'R2 is not configured: uploaded originals are kept under MEDIA_DIR on this host and ' +
+        'publishing is unavailable. Set R2_ACCOUNT_ID, R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY ' +
+        'and R2_BUCKET_NAME to store media in Cloudflare R2.',
     );
   }
 

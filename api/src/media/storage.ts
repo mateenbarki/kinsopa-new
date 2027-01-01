@@ -10,6 +10,11 @@
  *   suite working without credentials; it is not a durable store and the API says
  *   so at startup.
  *
+ * The fallback covers the user's own uploads only. Temporary publishing media is
+ * R2-only: `publishingMediaStore()` refuses to hand out the local store, so a
+ * server without credentials reports that publishing cannot run instead of
+ * quietly writing provider media to this host's disk.
+ *
  * Everything above this file talks in *keys*, never in paths or bucket URLs, so
  * the publishing engine and the adapters never learn which backend is in use.
  *
@@ -29,7 +34,7 @@ import path from 'node:path';
 import type { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { env, r2Config } from '../env.js';
-import { badRequest } from '../lib/errors.js';
+import { ApiError, badRequest } from '../lib/errors.js';
 import { createR2Store } from './r2.js';
 
 export type MediaStorageBackend = 'r2' | 'local';
@@ -101,9 +106,9 @@ async function exists(filePath: string): Promise<boolean> {
 }
 
 /**
- * The local fallback. Same keys, same semantics, one difference: `presignGet`
- * cannot produce a link without the API's own signing route, so it throws and
- * callers fall back to `mediaPublicUrl` (see `publishUrlFor` in services/media).
+ * The local fallback, for the user's own uploads only. Same keys, same
+ * semantics, one difference: `presignGet` has no bucket to sign against, so it
+ * throws — which is why publishing never goes through this store.
  */
 function createLocalStore(): MediaStore {
   return {
@@ -154,6 +159,23 @@ export function mediaStore(): MediaStore {
 /** Replaces the store. Only for tests: it never leaves the process. */
 export function setMediaStore(store: MediaStore | null): void {
   cached = store;
+}
+
+/**
+ * The store temporary publishing objects live in. R2 only: these bytes are what
+ * providers download, so they belong in the bucket, never under `MEDIA_DIR`.
+ * Without credentials the caller gets a clear 503 rather than a local copy.
+ */
+export function publishingMediaStore(): MediaStore {
+  const store = mediaStore();
+  if (store.backend !== 'r2') {
+    throw new ApiError(
+      503,
+      'media_storage_unavailable',
+      'Publishing media storage is not configured on this server. Set the Cloudflare R2 credentials to publish.',
+    );
+  }
+  return store;
 }
 
 export function mediaStorageBackend(): MediaStorageBackend {
