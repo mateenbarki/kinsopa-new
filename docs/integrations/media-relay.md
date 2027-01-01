@@ -46,9 +46,9 @@ through a JSON handler.
    at an object that exists. The scratch copy is deleted immediately: the bucket is the only copy.
 
 An interrupted upload is a row that still says `uploading`; the sweep aborts its multipart upload
-and deletes it after 24 hours, and the browser can re-run `complete` because the part ETags are on
-the row (the parts are
-only removed on success.
+and deletes it after 24 hours. A retried `complete` works because the part ETags live on the row,
+and an abandoned multipart upload's parts are removed by that abort (the bucket's lifecycle rule
+catches the ones a crashed instance never aborted).
 
 ## 3. How each platform receives media
 

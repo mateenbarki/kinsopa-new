@@ -159,10 +159,11 @@ crash the API — they only keep that platform `not_configured`.
 | `X_CLIENT_ID`, `X_CLIENT_SECRET` | X — kept for later, unused while hidden |
 | `API_PUBLIC_URL` | Public API origin, e.g. `https://api.kinsopa.com`. OAuth callbacks are built from it. |
 | `WEB_ORIGIN` | Comma-separated allowed browser origins (never a wildcard) |
-| `MEDIA_DIR` | Where originals and renders are stored (default `/data/media`) |
+| `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_BUCKET_NAME` | The private R2 bucket that stores originals and renders. **Required for any upload or publish**; without them those routes answer `503 media_storage_unavailable`. There is no local disk store |
+| `R2_ENDPOINT`, `R2_PUBLIC_URL` | Optional. `R2_ENDPOINT` overrides the S3 endpoint (default `https://<R2_ACCOUNT_ID>.r2.cloudflarestorage.com`); `R2_PUBLIC_URL` is unused for temporary media, which is private and only served through presigned links |
 | `MEDIA_PUBLIC_BASE` | Public base for signed media links, e.g. `https://app.kinsopa.com/api`. Providers fetch media from it, so it must be reachable from the internet |
 | `MEDIA_URL_SECRET` | Signs upload/download links. Falls back to `TOKEN_ENCRYPTION_KEY` |
-| `MEDIA_TMP_DIR`, `MAX_UPLOAD_MB`, `UPLOAD_PART_MB`, `MIN_FREE_DISK_MB`, `MEDIA_RETENTION_HOURS` | Media pipeline: scratch space, size caps, part size, disk floor, how long an unreferenced file is kept |
+| `MEDIA_TMP_DIR`, `MAX_UPLOAD_MB`, `UPLOAD_PART_MB`, `MEDIA_RETENTION_HOURS` | Media pipeline: scratch space (ffprobe/ffmpeg only, never a store), size caps, part size, how long an unreferenced object is kept |
 | `WORKER_ENABLED` | `1` starts the in-process worker (publish jobs, provider polling, media sweep). `0` runs the API without background work |
 | `WORKER_INTERVAL_MS` | Worker tick, default 2000 |
 | `QUEUE_ENABLED` | `1` starts pg-boss in the API process (optional; the in-process worker runs the jobs) |

@@ -59,7 +59,6 @@ const envSchema = z.object({
 
   MAX_UPLOAD_MB: z.coerce.number().int().min(1).max(2048).default(250),
   MEDIA_TMP_DIR: optionalString.transform((value) => value ?? '/tmp/kinsopa-media'),
-  MIN_FREE_DISK_MB: z.coerce.number().int().min(0).default(512),
 
   /**
    * Public base for signed media links, e.g. `https://app.kinsopa.com/api`. The
