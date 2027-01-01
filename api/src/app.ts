@@ -11,6 +11,7 @@ import { meRoutes } from './routes/me.js';
 import { workspaceRoutes } from './routes/workspaces.js';
 import { postRoutes } from './routes/posts.js';
 import { connectionRoutes } from './routes/connections.js';
+import { oauthRoutes } from './routes/oauth.js';
 import { publicRoutes } from './routes/public.js';
 import { demoRoutes } from './routes/demo.js';
 import { webhookRoutes } from './routes/webhooks.js';
@@ -102,6 +103,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
   await app.register(workspaceRoutes);
   await app.register(postRoutes);
   await app.register(connectionRoutes);
+  await app.register(oauthRoutes);
   await app.register(invitationRoutes);
 
   app.setNotFoundHandler((_request, reply) => {

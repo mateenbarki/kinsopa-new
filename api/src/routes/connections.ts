@@ -8,11 +8,17 @@ import {
   listAccountGroups,
   listConnections,
 } from '../services/connections.js';
+import { startConnection } from '../services/oauth.js';
 import { recordAudit } from '../services/audit.js';
 
 const createGroupSchema = z.object({
   name: z.string().trim().min(2).max(40),
   accountIds: z.array(z.uuid()).max(75).default([]),
+});
+
+const startConnectionSchema = z.object({
+  /** In-app path the user comes back to once the provider is done. */
+  redirectTo: z.string().trim().max(200).optional(),
 });
 
 export const connectionRoutes: FastifyPluginAsync = async (app) => {
@@ -24,6 +30,27 @@ export const connectionRoutes: FastifyPluginAsync = async (app) => {
     ]);
     return { accounts, groups };
   });
+
+  /**
+   * Returns the provider's authorize URL instead of redirecting, because the
+   * browser cannot send the session token on a top-level navigation.
+   */
+  app.post(
+    '/v1/workspaces/:workspaceId/connections/:platform/start',
+    { config: { rateLimit: { max: 20, timeWindow: '1 minute' } } },
+    async (request) => {
+      const { user, workspace } = await requireWorkspaceAccess(request, 'connection:manage');
+      const { platform } = request.params as { platform: string };
+      const body = startConnectionSchema.parse(request.body ?? {});
+
+      return startConnection({
+        workspaceId: workspace.id,
+        userId: user.id,
+        platform,
+        redirectTo: body.redirectTo,
+      });
+    },
+  );
 
   app.delete('/v1/workspaces/:workspaceId/connections/:accountId', async (request, reply) => {
     const { user, workspace } = await requireWorkspaceAccess(request, 'connection:manage');

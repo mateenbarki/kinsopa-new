@@ -20,7 +20,8 @@ Read this file first. Every other file in the folder goes deeper.
 | Platform capabilities | `shared/src/platforms.ts` | One config for every platform: limits, scopes, permissions, media rules, env keys, `live` flag |
 | Validation | `shared/src/schemas.ts` | `validateVariantText`, `validateVariantContent` — used by the composer **and** the API |
 | Public capability API | `api/src/routes/public.ts` | `GET /v1/platforms`, `GET /v1/platforms/:platform` |
-| Connections API | `api/src/routes/connections.ts` | List accounts, disconnect, account groups |
+| Connections API | `api/src/routes/connections.ts` | List accounts, disconnect, account groups, start a connection |
+| OAuth connect | `api/src/routes/oauth.ts`, `api/src/services/oauth.ts` | Provider callback, token exchange, account + credential storage (Facebook and Instagram) |
 | Connections service | `api/src/services/connections.ts` | DB reads/writes for `social_accounts`, never touches tokens |
 | Token encryption | `api/src/lib/crypto.ts` | AES-256-GCM `seal` / `open`, `randomToken`, `constantTimeEquals` |
 | Queue | `api/src/jobs/queue.ts` | pg-boss bootstrap (no job types registered yet) |
@@ -38,7 +39,7 @@ Read this file first. Every other file in the folder goes deeper.
 | Per-platform validation (text, hashtags, media, duration, aspect) | **Built**, shared by UI and API |
 | Composer with per-account variants, drafts, previews | **Built** |
 | Connections list / disconnect / account groups | **Built** (database only) |
-| OAuth connect flow (authorize → callback → store tokens) | **Not built** — no routes exist yet |
+| OAuth connect flow (authorize → callback → store tokens) | **Built for Facebook and Instagram** (Meta Facebook Login). Other platforms have no provider code yet |
 | Publishing adapters (one per platform) | **Not built** — no adapter files exist yet |
 | Media relay (upload, probe, signed URLs, cleanup) | **Not built** — table and env vars exist |
 | Publishing engine (jobs, retries, statuses) | **Not built** — tables and status enums exist |
@@ -46,9 +47,11 @@ Read this file first. Every other file in the folder goes deeper.
 | Billing (Polar) | Built, not yet exercised against Polar |
 | X (Twitter) | **Deliberately hidden from the UI.** Config kept for later; see `platforms/x.md` |
 
-Every platform has `live: false`, so every platform currently answers **"coming soon"** in
-the API and the UI. Nothing can be published, and no code pretends otherwise. That is the
-product rule: a platform without credentials or approval shows "Not available yet" with the
+Facebook and Instagram are `live: true`; the other platforms still answer **"coming soon"**
+in the API and the UI. A live platform whose app credentials are missing answers
+`not_configured`, and the Connections page names the missing variables to workspace owners
+instead of offering a button that cannot work. Nothing can be published yet, and no code
+pretends otherwise: a platform without credentials or approval shows "Not available" with the
 reason — never a fake success.
 
 ## 3. How availability is decided

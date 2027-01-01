@@ -87,7 +87,19 @@ export const env = load();
 
 export const authConfigured = Boolean(env.CLERK_SECRET_KEY);
 export const webhookConfigured = Boolean(env.CLERK_WEBHOOK_SECRET);
-export const tokenEncryptionConfigured = Boolean(env.TOKEN_ENCRYPTION_KEY);
+/**
+ * Decodes TOKEN_ENCRYPTION_KEY. Null when it is absent or is not 32 bytes, so a
+ * malformed value reports "not set up" instead of failing mid-flow at the seal.
+ */
+export function decodeTokenEncryptionKey(value: string | undefined): Buffer | null {
+  if (!value) return null;
+  const key = /^[0-9a-fA-F]{64}$/.test(value)
+    ? Buffer.from(value, 'hex')
+    : Buffer.from(value, 'base64');
+  return key.length === 32 ? key : null;
+}
+
+export const tokenEncryptionConfigured = decodeTokenEncryptionKey(env.TOKEN_ENCRYPTION_KEY) !== null;
 
 /** The demo account is a development tool: production never exposes it. */
 export const demoSignInEnabled = env.NODE_ENV !== 'production' && env.DEMO_SIGN_IN;

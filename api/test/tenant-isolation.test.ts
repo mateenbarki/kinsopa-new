@@ -54,7 +54,7 @@ beforeAll(async () => {
   ids.wsB = (await as('b', 'POST', '/v1/workspaces', { name: 'Bravo' })).json().workspace.id;
   await db.insert(memberships).values({ workspaceId: ids.wsA, userId: ids.viewer, role: 'viewer' });
 
-  // No OAuth exists yet, so the account row is inserted directly as a fixture.
+  // The account row is inserted directly as a fixture; the connect flow has its own test.
   const [account] = await db
     .insert(socialAccounts)
     .values({ workspaceId: ids.wsB, platform: 'facebook', externalId: run, displayName: 'B page' })

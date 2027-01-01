@@ -16,9 +16,16 @@ does not exist in code yet — the tables and crypto helpers do.
 | `randomToken` | same | 32 random bytes, base64url — for `state` |
 | `constantTimeEquals` | same | For comparing state and any provider-supplied token |
 | `disconnectAccount` | `api/src/services/connections.ts` | Deletes the account; credentials cascade away |
+| Start route | `api/src/routes/connections.ts` | `POST /v1/workspaces/:workspaceId/connections/:platform/start` → `{ authorizeUrl }` |
+| Callback route | `api/src/routes/oauth.ts` | `GET /v1/oauth/:platform/callback?code&state` |
+| Connect flow | `api/src/services/oauth.ts` | State row, authorize URL, code exchange, Page/Instagram lookup, encrypted storage |
 
-Missing: the two routes, the token-bundle format, refresh, revocation and provider
-data-deletion callbacks.
+The start route answers with the authorize URL instead of redirecting, because the browser
+cannot attach the session token to a top-level navigation: the web app calls it, then sends
+the browser to the returned URL itself.
+
+Missing: token refresh, revocation and provider data-deletion callbacks, and provider code
+for every platform except Facebook and Instagram.
 
 ## 2. The token bundle
 
@@ -83,6 +90,9 @@ creates the account, so a replay fails.
    short result flag (`?connected=<platform>` or `?connect=failed&reason=<code>`). Never put
    a token, code or raw provider error in the URL.
 7. `recordAudit({ action: 'connection.connect', targetType: 'social_account', targetId })`.
+
+Reason codes the web app understands: `denied`, `expired`, `no_accounts`, `not_configured`,
+`provider_error`. The return origin is the first entry of `WEB_ORIGIN`.
 
 Callback failures must be user-safe: "We could not finish connecting Instagram. Please try
 again." Log the provider error code, not the body (bodies can echo secrets).
