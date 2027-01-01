@@ -21,7 +21,7 @@ Read this file first. Every other file in the folder goes deeper.
 | Validation | `shared/src/schemas.ts` | `validateVariantText`, `validateVariantContent` — used by the composer **and** the API |
 | Public capability API | `api/src/routes/public.ts` | `GET /v1/platforms`, `GET /v1/platforms/:platform` |
 | Connections API | `api/src/routes/connections.ts` | List accounts, disconnect, account groups, start a connection |
-| OAuth connect | `api/src/routes/oauth.ts`, `api/src/services/oauth.ts` | Provider callback, token exchange, account + credential storage (Facebook and Instagram) |
+| OAuth connect | `api/src/routes/oauth.ts`, `api/src/services/oauth.ts` | Provider callback, token exchange, account + credential storage, Instagram token refresh (Facebook Login for Pages; Business Login for Instagram) |
 | Connections service | `api/src/services/connections.ts` | DB reads/writes for `social_accounts`, never touches tokens |
 | Token encryption | `api/src/lib/crypto.ts` | AES-256-GCM `seal` / `open`, `randomToken`, `constantTimeEquals` |
 | Queue | `api/src/jobs/queue.ts` | pg-boss bootstrap (no job types registered yet) |
@@ -39,7 +39,7 @@ Read this file first. Every other file in the folder goes deeper.
 | Per-platform validation (text, hashtags, media, duration, aspect) | **Built**, shared by UI and API |
 | Composer with per-account variants, drafts, previews | **Built** |
 | Connections list / disconnect / account groups | **Built** (database only) |
-| OAuth connect flow (authorize → callback → store tokens) | **Built for Facebook and Instagram** (Meta Facebook Login). Other platforms have no provider code yet |
+| OAuth connect flow (authorize → callback → store tokens) | **Built for Facebook and Instagram**: Facebook through Facebook Login (Pages), Instagram through Business Login for Instagram (no Facebook Page needed). Other platforms have no provider code yet |
 | Publishing adapters (one per platform) | **Not built** — no adapter files exist yet |
 | Media relay (upload, probe, signed URLs, cleanup) | **Not built** — table and env vars exist |
 | Publishing engine (jobs, retries, statuses) | **Not built** — tables and status enums exist |
@@ -102,7 +102,7 @@ crash the API — they only keep that platform `not_configured`.
 | `TOKEN_ENCRYPTION_KEY` | 32 bytes, base64 or 64 hex chars (`openssl rand -base64 32`). **Required before any token can be stored.** |
 | `TOKEN_ENCRYPTION_KEY_VERSION` | Integer, default `1`. Bump when you rotate the key. |
 | `FACEBOOK_APP_ID`, `FACEBOOK_APP_SECRET` | Facebook Pages |
-| `INSTAGRAM_APP_ID`, `INSTAGRAM_APP_SECRET` | Instagram (same Meta app is fine, separate values also work) |
+| `INSTAGRAM_APP_ID`, `INSTAGRAM_APP_SECRET` | Instagram Login credentials: **Instagram App ID / App Secret** from App Dashboard → Instagram → API setup with Instagram login. Not the Facebook app ID |
 | `THREADS_APP_ID`, `THREADS_APP_SECRET` | Threads |
 | `LINKEDIN_CLIENT_ID`, `LINKEDIN_CLIENT_SECRET` | LinkedIn |
 | `YOUTUBE_CLIENT_ID`, `YOUTUBE_CLIENT_SECRET` | YouTube (Google Cloud OAuth client) |
@@ -124,7 +124,7 @@ crash the API — they only keep that platform `not_configured`.
 | `media-relay.md` | Upload, probing, signed URLs, cleanup, per-platform conversion |
 | `scheduling.md` | Everything needed to ship scheduling: schema, queue, calendar UI, tests |
 | `platforms/facebook.md` | Facebook Pages |
-| `platforms/instagram.md` | Instagram professional accounts |
+| `platforms/instagram.md` | Instagram Business/Creator accounts via Instagram Login (no Facebook Page) |
 | `platforms/threads.md` | Threads |
 | `platforms/linkedin.md` | LinkedIn profiles (Pages later) |
 | `platforms/youtube.md` | YouTube uploads |
