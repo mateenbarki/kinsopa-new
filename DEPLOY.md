@@ -38,34 +38,39 @@ In the production image: `node dist/scripts/access.js grant someone@example.com`
 
 ## Social accounts (Facebook, Instagram)
 
-Facebook uses Facebook Login (Page tokens). Instagram uses **Instagram API with Unified
-Login**, the setup Meta offers to apps created now: the client logs in with Instagram, picks a
-business portfolio and the account to share, and needs no Facebook Page. One Meta app serves
-both, but each login is configured in its own place in the app dashboard.
+Facebook and Instagram are **two Facebook Login for Business configurations in the same Meta
+app**, each with a System-user access token: Facebook asks for a Facebook Page asset, Instagram
+(Unified Login) asks for an Instagram account. Neither reads the other's configuration.
 
-1. developers.facebook.com → your app → **Facebook Login → Settings → Valid OAuth Redirect
-   URIs**: add `https://api.kinsopa.com/v1/oauth/facebook/callback`. Then **Use cases →
-   Manage messaging & content on Instagram → Customize → API setup with Unified login**:
-   create a configuration with `instagram_basic` and `instagram_content_publish`, set its
-   **Redirect URL** to `https://api.kinsopa.com/v1/oauth/instagram/callback`, and copy its
-   `config_id`. Both redirect URLs are built from `API_PUBLIC_URL` and must match exactly
-   (plus the local equivalents).
-2. Set on the API: `FACEBOOK_APP_ID`, `FACEBOOK_APP_SECRET`, `INSTAGRAM_APP_ID`,
-   `INSTAGRAM_APP_SECRET` (the same Meta app id/secret — not the Instagram product's
-   "Instagram App ID"), `INSTAGRAM_LOGIN_CONFIG_ID` (the `config_id` from step 1) and
-   `TOKEN_ENCRYPTION_KEY` (32 bytes, base64 or 64 hex). Without the token key no account can
-   be stored; without a platform's keys that platform shows "Not available" on Connections,
-   with the missing variable names shown to workspace owners.
-3. Instagram permissions to submit for App Review (Advanced Access): `instagram_basic`,
-   `instagram_content_publish`.
+1. developers.facebook.com → your app → **Facebook Login for Business → Configurations →
+   + Create configuration**: token type **System-user access token**, asset **Facebook Page**,
+   permissions `pages_show_list`, `pages_read_engagement`, `pages_manage_posts`, **Redirect
+   URL** `https://api.kinsopa.com/v1/oauth/facebook/callback`. Copy its `config_id` — that is
+   `FACEBOOK_LOGIN_CONFIG_ID`. Then **Use cases → Manage messaging & content on Instagram →
+   Customize → API setup with Unified login**: create a configuration with `instagram_basic`
+   and `instagram_content_publish`, set its **Redirect URL** to
+   `https://api.kinsopa.com/v1/oauth/instagram/callback`, and copy its `config_id` —
+   `INSTAGRAM_LOGIN_CONFIG_ID`. Do not edit an existing Instagram configuration to add Page
+   assets: it loses Instagram compatibility.
+2. Set on the API: `FACEBOOK_APP_ID`, `FACEBOOK_APP_SECRET`, `FACEBOOK_LOGIN_CONFIG_ID`,
+   `INSTAGRAM_APP_ID`, `INSTAGRAM_APP_SECRET` (the same Meta app id/secret — not the Instagram
+   product's "Instagram App ID"), `INSTAGRAM_LOGIN_CONFIG_ID` and `TOKEN_ENCRYPTION_KEY`
+   (32 bytes, base64 or 64 hex). Without the token key no account can be stored; without a
+   platform's keys that platform shows "Not available" on Connections, with the missing
+   variable names shown to workspace owners.
+3. Permissions to submit for App Review (Advanced Access): `instagram_basic`,
+   `instagram_content_publish`, and `pages_show_list`, `pages_read_engagement`,
+   `pages_manage_posts` (the last three also need Business Verification).
 4. Only app roles authorize while the Meta app is in Development mode; App Review and Live
    mode are what open it to other people.
 5. If the callback logs `[oauth] connect failed` with `step: 'token exchange'`, Meta rejected
    the code: the usual causes are `INSTAGRAM_APP_SECRET` holding the Instagram product's
    secret instead of the Meta app secret (`code 101`), and a configuration whose **Redirect
    URL** differs from `API_PUBLIC_URL`'s callback. A failure with `step: 'account lookup'`
-   means the token was issued but `/me/assigned_instagram_accounts` was refused — check the
-   configuration's `instagram_basic` permission and that the account was shared.
+   means the token was issued but the account lookup was refused — for Instagram check
+   `/me/assigned_instagram_accounts` and the `instagram_basic` permission; for Facebook check
+   `/me/assigned_pages` and that the client assigned a Page to the system user in their
+   business portfolio (an empty list is a sharing problem, not a token problem).
 
 ## Web (Cloudflare)
 

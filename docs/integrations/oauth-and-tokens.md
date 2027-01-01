@@ -40,16 +40,20 @@ values (short-lived + refresh token, page token + user token) still fits one row
   "refreshExpiresAt": null,      // when the provider expires the refresh token too
   "tokenType": "bearer",
   "scope": "pages_manage_posts pages_show_list",
-  // provider-specific ids the adapter needs: pageId for a Page; igUserId,
-  // loginType: "instagram-unified", configId and clientBusinessId for Instagram
+  // provider-specific ids the adapter needs: pageId, loginType:
+  // "facebook-unified", configId and clientBusinessId for a Facebook Page;
+  // igUserId, loginType: "instagram-unified", configId and clientBusinessId
+  // for Instagram
   "extra": { "pageId": "123" }
 }
 ```
 
-Facebook Page tokens never expire (`expiresAt: null`). Instagram (Unified Login) tokens are
-Business Integration System User access tokens: they never expire unless the App Dashboard
-configuration sets an expiry, so `expiresAt` is usually null and the account row mirrors it in
-`token_expires_at`.
+Both Meta platforms store a **Business Integration System User access token** (SUAT) from
+their own Facebook Login for Business configuration — Facebook's asks for a Facebook Page
+asset, Instagram's for an Instagram account. Neither expires unless its configuration sets an
+expiry, so `expiresAt` is usually null and the account row mirrors it in `token_expires_at`.
+A Facebook row carries the SUAT itself, not a Page access token: Meta returns no Page token on
+the business-scoped `/me/assigned_pages` edge.
 
 Rules:
 
@@ -126,13 +130,15 @@ async function accessTokenFor(accountId: string): Promise<string>
 Providers with a fixed lifetime and no refresh token (LinkedIn member tokens: 60 days) get
 `status = 'expiring'` when under 7 days remain, and the UI prompts a reconnect.
 
-Instagram is the live provider whose token can be re-issued: `refreshInstagramToken(accountId)`
-in `api/src/services/oauth.ts` posts to
+Both Meta platforms have a re-issuable token: `refreshInstagramToken(accountId)` and
+`refreshFacebookToken(accountId)` in `api/src/services/oauth.ts`. Each posts to
 `graph.facebook.com/v27.0/<client_business_id>/system_user_access_tokens` with the app access
-token and `fetch_only=true`, then stores the returned Business Integration System User token.
-It returns `{ expiresAt }` (null when the new token does not expire) or `null` — marking the
-account `reconnect_needed` — when the client removed our app from their business portfolio or
-the stored row predates Unified Login (a Page token, or the retired Instagram Login token).
+token and `fetch_only=true`, then stores the returned Business Integration System User token
+for its own platform. They return `{ expiresAt }` (null when the new token does not expire) or
+`null` — marking the account `reconnect_needed` — when the client removed our app from their
+business portfolio, the stored row belongs to the other platform, or it predates the current
+flow (a Page token, or the retired Instagram Login token). They are separate functions on
+purpose: one platform's change must not reach the other's tokens.
 
 ## 6. Disconnect
 

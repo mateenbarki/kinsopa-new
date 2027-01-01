@@ -102,6 +102,7 @@ crash the API — they only keep that platform `not_configured`.
 | `TOKEN_ENCRYPTION_KEY` | 32 bytes, base64 or 64 hex chars (`openssl rand -base64 32`). **Required before any token can be stored.** |
 | `TOKEN_ENCRYPTION_KEY_VERSION` | Integer, default `1`. Bump when you rotate the key. |
 | `FACEBOOK_APP_ID`, `FACEBOOK_APP_SECRET` | Facebook Pages |
+| `FACEBOOK_LOGIN_CONFIG_ID` | `config_id` of the **Facebook Pages** configuration (System-user access token, Facebook Page asset) in App Dashboard → Facebook Login for Business → Configurations. A second configuration in the same Meta app; the Instagram one is separate |
 | `INSTAGRAM_APP_ID`, `INSTAGRAM_APP_SECRET` | The **Meta app ID / app secret** used by the Instagram integration (same app as Facebook). Not the Instagram product's "Instagram App ID" |
 | `INSTAGRAM_LOGIN_CONFIG_ID` | `config_id` of the Instagram configuration in App Dashboard → Instagram → API setup with Unified login |
 | `THREADS_APP_ID`, `THREADS_APP_SECRET` | Threads |

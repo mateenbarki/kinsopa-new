@@ -117,7 +117,13 @@ export const PLATFORM_CAPABILITIES: Record<PlatformKey, PlatformCapabilities> = 
     key: 'facebook',
     label: 'Facebook',
     shortLabel: 'Facebook',
-    accountRequirement: 'A Facebook Page you are an admin of. Personal profiles are not supported.',
+    accountRequirement:
+      'A Facebook Page in a business portfolio you can share with Kinsopa. Personal profiles are not supported.',
+    /**
+     * Facebook Login for Business with a System-user access token: the login
+     * configuration carries these permissions and the Facebook Page asset, so
+     * the authorize URL sends `config_id` instead of a scope list.
+     */
     scopes: ['pages_show_list', 'pages_read_engagement', 'pages_manage_posts'],
     permissions: [
       'List the Pages you manage',
@@ -126,7 +132,8 @@ export const PLATFORM_CAPABILITIES: Record<PlatformKey, PlatformCapabilities> = 
     ],
     approvalRequirement: null,
     live: true,
-    envKeys: ['FACEBOOK_APP_ID', 'FACEBOOK_APP_SECRET'],
+    /** The Meta app credentials plus the Facebook Pages login configuration. */
+    envKeys: ['FACEBOOK_APP_ID', 'FACEBOOK_APP_SECRET', 'FACEBOOK_LOGIN_CONFIG_ID'],
     text: {
       maxChars: 63206,
       maxHashtags: 30,
