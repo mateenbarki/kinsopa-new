@@ -20,7 +20,7 @@ Cloudflare setup, bucket rules and environment variables: [r2-media-storage.md](
 | `temp_uploads` | legacy part-upload bookkeeping, unused |
 | Storage driver | `api/src/media/storage.ts` (keys + backend), `api/src/media/r2.ts` (S3 commands) |
 | Lifecycle | `api/src/publish/media-lifecycle.ts` — holds, releases, the sweep, retries |
-| Env | `R2_*`, `MEDIA_SIGNED_URL_TTL_SECONDS`, `R2_TEMP_RETENTION_HOURS`, `R2_DELETE_MAX_ATTEMPTS`, `MEDIA_DIR`, `MEDIA_TMP_DIR`, `MAX_UPLOAD_MB`, `UPLOAD_PART_MB`, `MEDIA_RETENTION_HOURS` |
+| Env | `R2_*`, `MEDIA_SIGNED_URL_TTL_SECONDS`, `R2_TEMP_RETENTION_HOURS`, `R2_DELETE_MAX_ATTEMPTS`, `MEDIA_TMP_DIR`, `MAX_UPLOAD_MB`, `UPLOAD_PART_MB`, `MEDIA_RETENTION_HOURS` |
 | Media rules per platform | `PLATFORM_CAPABILITIES[key].media` (counts, MIME types, byte limits, aspect, duration, `requiresJpeg`) |
 | Which rule applies per post type | `mediaRuleFor()` in `shared/src/postRules.ts` |
 | Validation | `checkTarget()` in `shared/src/postRules.ts` — the composer and the API call the same function |
@@ -35,19 +35,19 @@ through a JSON handler.
 
 ## 2. Upload → store → render
 
-1. `POST …/media` creates the `media_assets` row (`status = uploading`) and one signed part URL
-   per part. Parts land in `MEDIA_DIR/assets/<ws>/<assetId>/`.
-2. `PUT /v1/media/part` writes one part. The signed token is the credential; no session needed.
-3. `POST …/media/:id/complete` joins the parts into one file (stream copy), checks the byte
-   count, and asks `ffprobe` what the file really is. The client's `content-type` and the
-   extension are never trusted.
-4. The original is streamed into the bucket (`PutObject`, `ContentLength` set, `Cache-Control:
-   private, no-store`) **before** the row is marked `ready`, so a `ready` row always points at
-   bytes that exist. The staging file and the parts are then removed: local disk is not a
-   second copy of anything.
+1. `POST …/media` creates the `media_assets` row (`status = uploading`), opens an R2 multipart
+   upload for the original's key, and signs one URL per part.
+2. `PUT /v1/media/part` relays one part into that multipart upload (`UploadPart`). The signed
+   token is the credential; no session needed. Nothing is written to this host's disk.
+3. `POST …/media/:id/complete` completes the multipart upload, reads the object back into scratch
+   space, checks the byte count, and asks `ffprobe` what the file really is. The client's
+   `content-type` and the extension are never trusted.
+4. The row is marked `ready` only after those bytes have been read, so a `ready` row always points
+   at an object that exists. The scratch copy is deleted immediately: the bucket is the only copy.
 
-An interrupted upload is a row that still says `uploading`; the sweep deletes it (and its
-staging directory) after 24 hours, and the browser can re-run `complete` because the parts are
+An interrupted upload is a row that still says `uploading`; the sweep aborts its multipart upload
+and deletes it after 24 hours, and the browser can re-run `complete` because the part ETags are on
+the row (the parts are
 only removed on success.
 
 ## 3. How each platform receives media

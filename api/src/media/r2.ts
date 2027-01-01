@@ -6,8 +6,9 @@
  * come from the environment and are never logged, put on a row or included in an
  * error message — a failure reports the operation, not the request.
  *
- * Every call is streamed: a 250 MB video goes from disk to R2 (and back) without
- * ever being held in memory.
+ * Renders are streamed from scratch space into the bucket (and back out again) so
+ * a 250 MB video is never held in memory. Uploads arrive in parts, and each part
+ * is relayed into a multipart upload as the bounded Buffer the route received.
  */
 
 import { createReadStream, createWriteStream } from 'node:fs';
@@ -15,10 +16,14 @@ import { rm } from 'node:fs/promises';
 import type { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import {
+  AbortMultipartUploadCommand,
+  CompleteMultipartUploadCommand,
+  CreateMultipartUploadCommand,
   DeleteObjectCommand,
   GetObjectCommand,
   PutObjectCommand,
   S3Client,
+  UploadPartCommand,
   type S3ClientConfig,
 } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
@@ -41,6 +46,10 @@ export function createR2Client(config: R2Config): S3Client {
   const options: S3ClientConfig = {
     region: 'auto',
     endpoint: config.endpoint,
+    // The bucket goes in the path (`<endpoint>/<bucket>/<key>`). Without this the
+    // SDK prefixes the host with the bucket name, which R2's account endpoint and
+    // any custom R2_ENDPOINT (a private S3 server) do not serve.
+    forcePathStyle: true,
     credentials: {
       accessKeyId: config.accessKeyId,
       secretAccessKey: config.secretAccessKey,
@@ -114,6 +123,80 @@ export function createR2Store(config: R2Config, client?: S3Client): MediaStore {
         await s3.send(new DeleteObjectCommand({ Bucket: bucket, Key: key }));
       } catch (error) {
         if (isMissing(error)) return;
+        throw error;
+      }
+    },
+
+    async createMultipartUpload(input: { key: string; mime: string }): Promise<string> {
+      const result = await s3.send(
+        new CreateMultipartUploadCommand({
+          Bucket: bucket,
+          Key: input.key,
+          ContentType: input.mime,
+          CacheControl: 'private, no-store',
+        }),
+      );
+      if (!result.UploadId) throw new Error('R2 did not return a multipart upload id.');
+      return result.UploadId;
+    },
+
+    async uploadPart(input: {
+      key: string;
+      uploadId: string;
+      partNumber: number;
+      body: Buffer;
+    }): Promise<string> {
+      // The part is already a bounded Buffer: the route caps it at UPLOAD_PART_MB,
+      // so relaying it needs no temporary file on this host.
+      const result = await s3.send(
+        new UploadPartCommand({
+          Bucket: bucket,
+          Key: input.key,
+          UploadId: input.uploadId,
+          PartNumber: input.partNumber,
+          Body: input.body,
+          ContentLength: input.body.length,
+        }),
+      );
+      if (!result.ETag) throw new Error('R2 did not return a part ETag.');
+      return result.ETag;
+    },
+
+    async completeMultipartUpload(input: {
+      key: string;
+      uploadId: string;
+      parts: { partNumber: number; etag: string }[];
+    }): Promise<void> {
+      await s3.send(
+        new CompleteMultipartUploadCommand({
+          Bucket: bucket,
+          Key: input.key,
+          UploadId: input.uploadId,
+          MultipartUpload: {
+            Parts: input.parts.map((part) => ({
+              ETag: part.etag,
+              PartNumber: part.partNumber,
+            })),
+          },
+        }),
+      );
+    },
+
+    async abortMultipartUpload(input: { key: string; uploadId: string }): Promise<void> {
+      // An upload that was already completed or aborted answers NoSuchUpload: the
+      // caller wanted it gone, and it is.
+      try {
+        await s3.send(
+          new AbortMultipartUploadCommand({
+            Bucket: bucket,
+            Key: input.key,
+            UploadId: input.uploadId,
+          }),
+        );
+      } catch (error) {
+        if (isMissing(error)) return;
+        const name = (error as { name?: string } | null)?.name;
+        if (name === 'NoSuchUpload') return;
         throw error;
       }
     },

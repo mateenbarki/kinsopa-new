@@ -35,18 +35,22 @@ import {
 import { env, type R2Config } from '../src/env.js';
 import { createR2Store } from '../src/media/r2.js';
 import {
-  mediaStore,
+  createMediaStore,
   originalObjectKey,
-  publishingMediaStore,
   setMediaStore,
-  type MediaStore,
 } from '../src/media/storage.js';
 import {
   holdObjectForJob,
   releaseJobObjects,
   sweepTempMedia,
 } from '../src/publish/media-lifecycle.js';
-import { renderAssetFor } from '../src/services/media.js';
+import {
+  appendPart,
+  completeUpload,
+  createUploadSession,
+  renderAssetFor,
+} from '../src/services/media.js';
+import { encodePartToken, signPartToken } from '../src/media/sign.js';
 import { memoryMediaStore, type MemoryMediaStore } from './helpers/memory-media-store.js';
 
 const run = promisify(execFile);
@@ -511,58 +515,59 @@ describe('temporary media lifecycle', () => {
   });
 });
 
+describe('an upload', () => {
+  it('goes into the bucket as a multipart upload, with nothing staged on disk', async () => {
+    const bytes = await readFile(state.imagePath);
+    const session = await createUploadSession({
+      workspaceId: state.workspaceId,
+      userId: state.userId,
+      fileName: 'photo.jpg',
+      mimeType: 'image/jpeg',
+      sizeBytes: bytes.length,
+      kind: 'image',
+    });
+
+    const upload = [...store.uploads.values()].find(
+      (candidate) => candidate.key === originalObjectKey(state.workspaceId, session.assetId),
+    );
+    expect(upload?.mime).toBe('image/jpeg');
+    expect(store.puts.some((put) => put.key === upload?.key)).toBe(false);
+
+    const exp = Math.floor(Date.now() / 1000) + 600;
+    const token = encodePartToken({
+      assetId: session.assetId,
+      part: 1,
+      exp,
+      sig: signPartToken({ assetId: session.assetId, part: 1, exp }),
+    });
+    await appendPart({ token, body: bytes });
+
+    const asset = await completeUpload({
+      workspaceId: state.workspaceId,
+      assetId: session.assetId,
+    });
+
+    expect(asset.status).toBe('ready');
+    expect(asset.width).toBe(1200);
+    expect(asset.height).toBe(1500);
+    // The object the bucket holds is exactly the file that was uploaded, and the
+    // multipart upload it arrived through is closed.
+    const stored = store.objects.get(originalObjectKey(state.workspaceId, session.assetId));
+    expect(stored?.equals(bytes)).toBe(true);
+    expect(store.uploads.size).toBe(0);
+
+    await db.delete(mediaAssets).where(eq(mediaAssets.id, session.assetId));
+  });
+});
+
 describe('without a bucket', () => {
-  it('refuses publishing media instead of writing it to local disk', async () => {
-    let localWrites = 0;
-    const localStore: MediaStore = {
-      backend: 'local',
-      async putFile() {
-        localWrites += 1;
-      },
-      async getStream() {
-        return null;
-      },
-      async downloadToFile() {
-        return false;
-      },
-      async presignGet() {
-        throw new Error('no bucket to sign against');
-      },
-      async deleteObject() {},
-    };
-
-    setMediaStore(localStore);
-    try {
-      expect(() => publishingMediaStore()).toThrow(/not configured/);
-
-      // The user's own uploads still have a fallback store...
-      expect(mediaStore().backend).toBe('local');
-
-      // ...but a publish is refused before anything is rendered or stored.
-      const post = await newPost();
-      const job = await createJob(post.postId, post.variantId, 'queued');
-      await expect(
-        renderAssetFor({
-          workspaceId: state.workspaceId,
-          postId: post.postId,
-          jobId: job,
-          variantId: post.variantId,
-          assetId: state.assetId,
-          platform: 'facebook',
-          postType: 'image',
-          kind: 'image',
-          fit: null,
-        }),
-      ).rejects.toMatchObject({ statusCode: 503, code: 'media_storage_unavailable' });
-      expect(localWrites).toBe(0);
-
-      const temporary = await db
-        .select()
-        .from(mediaObjects)
-        .where(eq(mediaObjects.workspaceId, state.workspaceId));
-      expect(temporary.some((row) => row.postId === post.postId)).toBe(false);
-    } finally {
-      setMediaStore(store);
-    }
+  it('refuses the store instead of falling back to local disk', () => {
+    // A missing configuration is an error, not a directory on this host: the
+    // server that used to write under MEDIA_DIR returned provider links nothing
+    // could fetch.
+    expect(() => createMediaStore(null)).toThrow(/not configured/);
+    expect(() => createMediaStore(null)).toThrow(
+      expect.objectContaining({ statusCode: 503, code: 'media_storage_unavailable' }),
+    );
   });
 });
