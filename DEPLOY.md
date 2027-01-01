@@ -38,26 +38,28 @@ In the production image: `node dist/scripts/access.js grant someone@example.com`
 
 ## Social accounts (Facebook, Instagram)
 
-Facebook uses Facebook Login (Page tokens). Instagram uses **Business Login for Instagram**
-(Instagram API with Instagram Login), so an Instagram Business or Creator account connects
-without a Facebook Page. One Meta app can serve both, but each login is registered in its own
-place in the app dashboard.
+Facebook uses Facebook Login (Page tokens). Instagram uses **Instagram API with Unified
+Login**, the setup Meta offers to apps created now: the client logs in with Instagram, picks a
+business portfolio and the account to share, and needs no Facebook Page. One Meta app serves
+both, but each login is configured in its own place in the app dashboard.
 
 1. developers.facebook.com → your app → **Facebook Login → Settings → Valid OAuth Redirect
-   URIs**: add `https://api.kinsopa.com/v1/oauth/facebook/callback`. Then **Instagram → API
-   setup with Instagram login → Business login settings → OAuth redirect URIs**: add
-   `https://api.kinsopa.com/v1/oauth/instagram/callback`. Both are built from
-   `API_PUBLIC_URL` and must match exactly (plus the local equivalents).
-2. Set on the API: `FACEBOOK_APP_ID`, `FACEBOOK_APP_SECRET` (the Facebook app),
-   `INSTAGRAM_APP_ID`, `INSTAGRAM_APP_SECRET` (the **Instagram App ID / Secret** from the
-   Instagram product, not the Facebook app id) and `TOKEN_ENCRYPTION_KEY` (32 bytes, base64 or
-   64 hex). Without the token key no account can be stored; without a platform's app id and
-   secret that platform shows "Not available" on Connections, with the missing variable names
-   shown to workspace owners.
-3. Instagram permissions to submit for App Review: `instagram_business_basic`,
-   `instagram_business_content_publish`.
-4. Only app roles can authorize while the Meta app is in Development mode; App Review is what
-   opens it to other people.
+   URIs**: add `https://api.kinsopa.com/v1/oauth/facebook/callback`. Then **Use cases →
+   Manage messaging & content on Instagram → Customize → API setup with Unified login**:
+   create a configuration with `instagram_basic` and `instagram_content_publish`, set its
+   **Redirect URL** to `https://api.kinsopa.com/v1/oauth/instagram/callback`, and copy its
+   `config_id`. Both redirect URLs are built from `API_PUBLIC_URL` and must match exactly
+   (plus the local equivalents).
+2. Set on the API: `FACEBOOK_APP_ID`, `FACEBOOK_APP_SECRET`, `INSTAGRAM_APP_ID`,
+   `INSTAGRAM_APP_SECRET` (the same Meta app id/secret — not the Instagram product's
+   "Instagram App ID"), `INSTAGRAM_LOGIN_CONFIG_ID` (the `config_id` from step 1) and
+   `TOKEN_ENCRYPTION_KEY` (32 bytes, base64 or 64 hex). Without the token key no account can
+   be stored; without a platform's keys that platform shows "Not available" on Connections,
+   with the missing variable names shown to workspace owners.
+3. Instagram permissions to submit for App Review (Advanced Access): `instagram_basic`,
+   `instagram_content_publish`.
+4. Only app roles authorize while the Meta app is in Development mode; App Review and Live
+   mode are what open it to other people.
 
 ## Web (Cloudflare)
 

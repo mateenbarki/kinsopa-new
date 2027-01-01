@@ -17,6 +17,7 @@ process.env.FACEBOOK_APP_ID = 'test-facebook-app-id';
 process.env.FACEBOOK_APP_SECRET = 'test-facebook-app-secret';
 process.env.INSTAGRAM_APP_ID = 'test-instagram-app-id';
 process.env.INSTAGRAM_APP_SECRET = 'test-instagram-app-secret';
+process.env.INSTAGRAM_LOGIN_CONFIG_ID = 'test-login-config-id';
 process.env.API_PUBLIC_URL = 'https://api.kinsopa.test';
 process.env.WEB_ORIGIN = 'https://app.kinsopa.test';
 process.env.TOKEN_ENCRYPTION_KEY = Buffer.alloc(32, 7).toString('base64');
@@ -61,35 +62,26 @@ function formFields(body: BodyInit | null | undefined): Record<string, string> |
 }
 
 /**
- * Stubs Business Login for Instagram: the code exchange on api.instagram.com, the
- * long-lived exchange and the profile lookup on graph.instagram.com.
+ * Stubs the Instagram API with Unified Login: the code exchange on
+ * graph.facebook.com plus the business portfolio and shared account lookups.
  */
-function stubInstagramLogin(profile: Record<string, unknown>) {
+function stubUnifiedLogin(input: { accounts: unknown[]; clientBusinessId?: string }) {
   const calls: { url: string; body?: Record<string, string> }[] = [];
-  const mock = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
-    const target = providerUrl(input);
+  const mock = vi.fn(async (request: string | URL | Request, init?: RequestInit) => {
+    const target = providerUrl(request);
     calls.push({ url: target, body: formFields(init?.body) });
 
-    if (target.startsWith('https://api.instagram.com/oauth/access_token')) {
-      return jsonResponse({
-        data: [
-          {
-            access_token: 'short-lived-ig-token',
-            user_id: 'ig-user-9',
-            permissions: 'instagram_business_basic,instagram_business_content_publish',
-          },
-        ],
-      });
+    if (target.startsWith('https://graph.facebook.com/v27.0/oauth/access_token')) {
+      return jsonResponse({ access_token: 'suat-token', token_type: 'bearer' });
     }
-    if (target.startsWith('https://graph.instagram.com/access_token')) {
-      return jsonResponse({
-        access_token: 'long-lived-ig-token',
-        token_type: 'bearer',
-        expires_in: 5_184_000,
-      });
+    if (target.includes('/me/assigned_instagram_accounts')) {
+      return jsonResponse({ data: input.accounts });
     }
-    if (target.startsWith('https://graph.instagram.com/v23.0/me')) {
-      return jsonResponse(profile);
+    if (target.includes('/me?fields=client_business_id')) {
+      return jsonResponse({
+        client_business_id: input.clientBusinessId ?? 'client-business-1',
+        id: 'app-scoped-id',
+      });
     }
     throw new Error(`unexpected provider call: ${target}`);
   });
@@ -261,30 +253,30 @@ describe('oauth connect', () => {
     expect(afterReplay).toHaveLength(1);
   });
 
-  it('starts Instagram at Instagram Login, with no Facebook step', async () => {
+  it('starts Instagram at the Unified Login dialog with our configuration', async () => {
     const response = await startConnect('owner', 'instagram');
     expect(response.statusCode).toBe(200);
 
     const url = new URL(response.json().authorizeUrl);
-    expect(`${url.origin}${url.pathname}`).toBe('https://www.instagram.com/oauth/authorize');
+    // Unified Login is a Facebook Login for Business dialog that also offers the
+    // Instagram option: the user is never asked for a Facebook Page.
+    expect(`${url.origin}${url.pathname}`).toBe('https://www.facebook.com/v23.0/dialog/oauth');
     expect(url.searchParams.get('client_id')).toBe('test-instagram-app-id');
+    expect(url.searchParams.get('config_id')).toBe('test-login-config-id');
+    // prompt=login keeps the Instagram option on screen for a signed-in Facebook user.
+    expect(url.searchParams.get('prompt')).toBe('login');
     expect(url.searchParams.get('response_type')).toBe('code');
     expect(url.searchParams.get('redirect_uri')).toBe(
       'https://api.kinsopa.test/v1/oauth/instagram/callback',
     );
-    expect(url.searchParams.get('scope')).toBe(
-      'instagram_business_basic,instagram_business_content_publish',
-    );
-    expect(url.searchParams.get('enable_fb_login')).toBe('false');
+    // Permissions come from the configuration, not from a scope parameter.
+    expect(url.searchParams.get('scope')).toBeNull();
     expect(url.searchParams.get('state')).toBeTruthy();
   });
 
-  it('connects a Creator account that has no Facebook Page', async () => {
-    const provider = stubInstagramLogin({
-      user_id: 'ig-user-9',
-      username: 'kinsopa',
-      account_type: 'MEDIA_CREATOR',
-      profile_picture_url: 'https://img.test/ig.png',
+  it('connects an Instagram account shared from the business portfolio', async () => {
+    const provider = stubUnifiedLogin({
+      accounts: [{ id: 'ig-user-9', username: 'kinsopa' }],
     });
 
     const started = await startConnect('owner', 'instagram');
@@ -298,13 +290,16 @@ describe('oauth connect', () => {
       'https://app.kinsopa.test/app/connections?connected=instagram',
     );
 
-    // Nothing on this path looks at Pages.
+    // The exchange uses the Meta app credentials and no redirect_uri, and nothing
+    // on this path ever looks at a Facebook Page.
+    const exchange = provider.calls[0]!;
+    expect(exchange.url).toContain('https://graph.facebook.com/v27.0/oauth/access_token');
+    expect(exchange.url).toContain('client_id=test-instagram-app-id');
+    expect(exchange.url).not.toContain('redirect_uri');
     expect(provider.calls.some((call) => call.url.includes('/me/accounts'))).toBe(false);
-    expect(provider.calls[0]!.body?.grant_type).toBe('authorization_code');
-    expect(provider.calls[0]!.body?.redirect_uri).toBe(
-      'https://api.kinsopa.test/v1/oauth/instagram/callback',
+    expect(provider.calls.some((call) => call.url.includes('/assigned_instagram_accounts'))).toBe(
+      true,
     );
-    expect(provider.calls.some((call) => call.url.includes('ig_exchange_token'))).toBe(true);
 
     const [account] = await db
       .select()
@@ -318,19 +313,16 @@ describe('oauth connect', () => {
 
     expect(account!.externalId).toBe('ig-user-9');
     expect(account!.displayName).toBe('@kinsopa');
-    expect(account!.avatarUrl).toBe('https://img.test/ig.png');
     expect(account!.status).toBe('connected');
     expect(account!.metadata).toMatchObject({
       igUserId: 'ig-user-9',
-      loginType: 'instagram',
-      accountType: 'MEDIA_CREATOR',
+      loginType: 'instagram-unified',
+      configId: 'test-login-config-id',
+      clientBusinessId: 'client-business-1',
     });
-    expect(account!.scopes).toEqual([
-      'instagram_business_basic',
-      'instagram_business_content_publish',
-    ]);
-    // A 60-day token: the expiry is stored so the UI can warn before it lapses.
-    expect(account!.tokenExpiresAt).not.toBeNull();
+    expect(account!.scopes).toEqual(['instagram_basic', 'instagram_content_publish']);
+    // The configuration issues a non-expiring token unless it is told otherwise.
+    expect(account!.tokenExpiresAt).toBeNull();
 
     const [credential] = await db
       .select()
@@ -345,17 +337,13 @@ describe('oauth connect', () => {
         keyVersion: credential!.keyVersion,
       }),
     );
-    expect(bundle.accessToken).toBe('long-lived-ig-token');
-    expect(bundle.extra.igUserId).toBe('ig-user-9');
-    expect(Date.parse(bundle.expiresAt)).toBeGreaterThan(Date.now());
+    expect(bundle.accessToken).toBe('suat-token');
+    expect(bundle.extra.clientBusinessId).toBe('client-business-1');
+    expect(bundle.expiresAt).toBeNull();
   });
 
-  it('refuses a personal account instead of storing one that cannot publish', async () => {
-    stubInstagramLogin({
-      user_id: 'ig-personal',
-      username: 'personal',
-      account_type: 'PERSONAL',
-    });
+  it('reports a login that shared no Instagram account', async () => {
+    stubUnifiedLogin({ accounts: [] });
 
     const started = await startConnect('owner', 'instagram');
     const state = new URL(started.json().authorizeUrl).searchParams.get('state');
@@ -374,18 +362,25 @@ describe('oauth connect', () => {
       .where(
         and(
           eq(schema.socialAccounts.workspaceId, ids.workspace),
-          eq(schema.socialAccounts.externalId, 'ig-personal'),
+          eq(schema.socialAccounts.platform, 'instagram'),
+          eq(schema.socialAccounts.externalId, 'ig-user-9'),
         ),
       );
-    expect(stored).toHaveLength(0);
+    expect(stored).toHaveLength(1);
   });
 
-  it('refreshes an Instagram token for another 60 days', async () => {
-    stubInstagramLogin({
-      user_id: 'ig-user-11',
-      username: 'refreshing',
-      account_type: 'BUSINESS',
-    });
+  it('refuses Instagram when the login configuration is missing', async () => {
+    const saved = process.env.INSTAGRAM_LOGIN_CONFIG_ID;
+    delete process.env.INSTAGRAM_LOGIN_CONFIG_ID;
+    try {
+      expect((await startConnect('owner', 'instagram')).statusCode).toBe(503);
+    } finally {
+      process.env.INSTAGRAM_LOGIN_CONFIG_ID = saved;
+    }
+  });
+
+  it('re-issues an Instagram token through the business portfolio', async () => {
+    stubUnifiedLogin({ accounts: [{ id: 'ig-user-11', username: 'refreshing' }] });
 
     const started = await startConnect('owner', 'instagram');
     const state = new URL(started.json().authorizeUrl).searchParams.get('state')!;
@@ -408,23 +403,19 @@ describe('oauth connect', () => {
     const calls: string[] = [];
     vi.stubGlobal(
       'fetch',
-      vi.fn(async (input: string | URL | Request) => {
-        calls.push(providerUrl(input));
-        return jsonResponse({
-          access_token: 'refreshed-ig-token',
-          token_type: 'bearer',
-          expires_in: 5_184_000,
-        });
+      vi.fn(async (request: string | URL | Request) => {
+        calls.push(providerUrl(request));
+        return jsonResponse({ access_token: 'refreshed-suat-token' });
       }),
     );
 
     const oauth = await import('../src/services/oauth.js');
-    const expiresAt = await oauth.refreshInstagramToken(account!.id);
+    const result = await oauth.refreshInstagramToken(account!.id);
 
-    expect(calls[0]).toContain('https://graph.instagram.com/refresh_access_token');
-    expect(calls[0]).toContain('grant_type=ig_refresh_token');
-    expect(expiresAt).not.toBeNull();
-    expect(expiresAt!.getTime()).toBeGreaterThan(account!.tokenExpiresAt!.getTime());
+    expect(calls[0]).toBe(
+      'https://graph.facebook.com/v27.0/client-business-1/system_user_access_tokens',
+    );
+    expect(result).toEqual({ expiresAt: null });
 
     const [credential] = await db
       .select()
@@ -438,14 +429,14 @@ describe('oauth connect', () => {
         keyVersion: credential!.keyVersion,
       }),
     );
-    expect(bundle.accessToken).toBe('refreshed-ig-token');
+    expect(bundle.accessToken).toBe('refreshed-suat-token');
 
     const [updated] = await db
       .select()
       .from(schema.socialAccounts)
       .where(eq(schema.socialAccounts.id, account!.id));
     expect(updated!.status).toBe('connected');
-    expect(updated!.tokenExpiresAt!.getTime()).toBe(expiresAt!.getTime());
+    expect(updated!.tokenExpiresAt).toBeNull();
   });
 
   it('does not try to refresh a Facebook Page token', async () => {

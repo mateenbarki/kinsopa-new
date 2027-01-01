@@ -163,11 +163,12 @@ export const PLATFORM_CAPABILITIES: Record<PlatformKey, PlatformCapabilities> = 
     shortLabel: 'Instagram',
     accountRequirement: 'Requires Instagram Business or Creator profile.',
     /**
-     * Business Login for Instagram (Instagram API with Instagram Login). These
-     * scopes are Instagram's own; no Facebook Login scope belongs here, because
-     * the account never has to be linked to a Page.
+     * Instagram API with Unified Login. The login dialog asks for what the App
+     * Dashboard configuration lists, so these are recorded with the account and
+     * used when the token is re-issued — the authorize URL sends `config_id`
+     * instead. They are the `instagram_*` permissions, not `instagram_business_*`.
      */
-    scopes: ['instagram_business_basic', 'instagram_business_content_publish'],
+    scopes: ['instagram_basic', 'instagram_content_publish'],
     permissions: [
       'Read your Instagram professional account',
       'Create media on your behalf',
@@ -175,7 +176,8 @@ export const PLATFORM_CAPABILITIES: Record<PlatformKey, PlatformCapabilities> = 
     approvalRequirement:
       'Instagram content publishing requires Meta app review before non-test accounts can publish.',
     live: true,
-    envKeys: ['INSTAGRAM_APP_ID', 'INSTAGRAM_APP_SECRET'],
+    /** The Meta app id/secret plus the login configuration created for Instagram. */
+    envKeys: ['INSTAGRAM_APP_ID', 'INSTAGRAM_APP_SECRET', 'INSTAGRAM_LOGIN_CONFIG_ID'],
     text: {
       maxChars: 2200,
       maxHashtags: 30,
