@@ -124,16 +124,22 @@ choose a business portfolio, then the Instagram account to share, then approve.
 **c. Callback** — the browser returns to `GET /v1/oauth/instagram/callback?code&state`. A
 cancelled flow arrives as `?error=access_denied`, mapped to the `denied` reason.
 
-**d. Exchange the code** — server to server, with the **Meta app** credentials and no
-`redirect_uri`:
+**d. Exchange the code** — server to server, with the **Meta app** credentials:
 
 ```
 GET https://graph.facebook.com/v27.0/oauth/access_token
   ?client_id=<INSTAGRAM_APP_ID>
   &client_secret=<INSTAGRAM_APP_SECRET>
+  &redirect_uri=<API_PUBLIC_URL>/v1/oauth/instagram/callback
   &code=<code>
 → { "access_token": "…", "token_type": "bearer" }
 ```
+
+`redirect_uri` is required by this endpoint and must be the exact URI the authorize request
+sent — it is built from the same `callbackUrl('instagram')` call, so the two cannot drift.
+Omitting it makes Meta reject the code (`OAuthException`) and the connection fails before any
+account is read. Meta's Unified Login page shows the exchange without `redirect_uri`; the
+endpoint's own parameter reference (Facebook Login → Manually Build a Login Flow) requires it.
 
 The result is a **Business Integration System User access token**: it belongs to the
 client's business portfolio, not to the person who logged in, and it covers every asset they
@@ -163,6 +169,14 @@ token covers all of them. No Instagram account shared → `no_accounts`.
 **g. Redirect** to `WEB_ORIGIN + redirect_to` with `?connected=instagram`, or
 `?connect=failed&platform=instagram&reason=<denied|expired|no_accounts|not_configured|provider_error>`.
 No token, code or provider body ever reaches the URL or the logs.
+
+**h. When a provider call fails** the callback still redirects, and one line is logged with
+the exception name, message and stack plus — for a Graph rejection — the step
+(`token exchange` / `account lookup`), the HTTP status and Meta's `code`, `error_subcode`,
+`type`, `message` and `fbtrace_id`. The authorization code, the access token and the app
+secret are never logged (credential-shaped query values are scrubbed from messages and
+stacks). Reading that line is the fastest way to tell a wrong app secret (`code 101`,
+`Error validating client secret`) from a redirect-URI mismatch or a missing permission.
 
 ## 6. Tokens, expiry and refresh
 

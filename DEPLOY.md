@@ -60,6 +60,12 @@ both, but each login is configured in its own place in the app dashboard.
    `instagram_content_publish`.
 4. Only app roles authorize while the Meta app is in Development mode; App Review and Live
    mode are what open it to other people.
+5. If the callback logs `[oauth] connect failed` with `step: 'token exchange'`, Meta rejected
+   the code: the usual causes are `INSTAGRAM_APP_SECRET` holding the Instagram product's
+   secret instead of the Meta app secret (`code 101`), and a configuration whose **Redirect
+   URL** differs from `API_PUBLIC_URL`'s callback. A failure with `step: 'account lookup'`
+   means the token was issued but `/me/assigned_instagram_accounts` was refused — check the
+   configuration's `instagram_basic` permission and that the account was shared.
 
 ## Web (Cloudflare)
 
