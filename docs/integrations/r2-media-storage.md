@@ -70,6 +70,20 @@ That yields the access key id and secret. The account id is on the R2 overview p
 
 Credentials belong in the API's secret store only, never in a file in the repository.
 
+The API image also needs `ffmpeg` and `ffprobe` on PATH: the upload's `complete` step runs
+`ffprobe` on the downloaded object and publishing renders with `ffmpeg`. `api/Dockerfile` installs
+them in its runtime stage (`apk add --no-cache ffmpeg`). At startup the API checks both and logs
+`media tools ready`, or an error naming the missing binary; `GET /healthz` reports the same result
+as `mediaTools.ffmpeg` and `mediaTools.ffprobe` (`available`, `version`).
+
+### Browser upload CORS
+
+The browser uploads parts directly to the API with `PUT /v1/media/part` (separate origin from the
+web app in production). The API answers preflights for `PUT` and allows the `content-type` and
+`authorization` headers, but only for origins listed in `WEB_ORIGIN`. Wildcard entries are ignored.
+If the browser fails before the request reaches the API, check that `WEB_ORIGIN` contains the exact
+web origin (scheme, host and port) and that the API's preflight answer includes `PUT`.
+
 There is no local fallback and no media directory on the API host. With the values missing the API
 still boots, logs a warning at startup, and answers every upload and publish with
 `503 media_storage_unavailable` naming the variables to set. That is deliberate: a file on the API

@@ -206,7 +206,24 @@ export const r2Config: R2Config | null = (() => {
   };
 })();
 
+/**
+ * A configured origin, normalised to scheme + host + port. Wildcards and values
+ * that are not plain http(s) origins are dropped: the API answers credentialed
+ * CORS requests, so `*` must never reach the allowlist.
+ */
+function normalizeOrigin(value: string): string | null {
+  const trimmed = value.trim().replace(/\/+$/, '');
+  if (!trimmed || trimmed.includes('*')) return null;
+  try {
+    const url = new URL(trimmed);
+    if (url.protocol !== 'https:' && url.protocol !== 'http:') return null;
+    return url.origin;
+  } catch {
+    return null;
+  }
+}
+
 /** Default origin used when WEB_ORIGIN is unset, so local dev still works. */
 export const allowedOrigins = env.WEB_ORIGIN.length
-  ? env.WEB_ORIGIN
+  ? env.WEB_ORIGIN.map(normalizeOrigin).filter((origin): origin is string => origin !== null)
   : ['http://localhost:5173', 'http://localhost:3000'];

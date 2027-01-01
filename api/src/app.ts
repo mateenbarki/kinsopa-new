@@ -7,6 +7,7 @@ import { allowedOrigins, env, r2Config } from './env.js';
 import { setDiagnosticLogger } from './media/diagnostics.js';
 import { redact } from './media/r2-errors.js';
 import { mediaStorageBackend } from './media/storage.js';
+import { refreshMediaTools } from './media/tools.js';
 import { describeDatabaseError } from './db/errors.js';
 import { ApiError, notFound, sendError, toApiError } from './lib/errors.js';
 import { authPlugin, defaultUserIdResolver, type UserIdResolver } from './plugins/auth.js';
@@ -91,8 +92,11 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
       return callback(null, false);
     },
     credentials: true,
-    methods: ['GET', 'POST', 'PATCH', 'DELETE', 'OPTIONS'],
-    allowedHeaders: ['content-type', 'authorization'],
+    // PUT is the browser's upload part request: `PUT /v1/media/part`. Its
+    // `content-type: application/octet-stream` is not a CORS-safelisted value, so
+    // the browser preflights it before sending any bytes.
+    methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+    allowedHeaders: ['content-type', 'authorization', 'accept'],
     maxAge: 600,
   });
 
@@ -148,6 +152,19 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
   await app.register(connectionRoutes);
   await app.register(oauthRoutes);
   await app.register(invitationRoutes);
+
+  // ffmpeg and ffprobe are OS packages, not npm dependencies: an image that
+  // forgot them boots fine and only fails on the first upload. Report them once
+  // at startup, and expose the same result on /healthz.
+  const mediaTools = await refreshMediaTools();
+  if (mediaTools.ffmpeg.available && mediaTools.ffprobe.available) {
+    app.log.info({ mediaTools }, 'media tools ready');
+  } else {
+    app.log.error(
+      { mediaTools },
+      'ffmpeg and/or ffprobe are not available on PATH: uploads cannot be inspected or rendered.',
+    );
+  }
 
   // Media storage is the one integration whose absence stops uploads entirely, so
   // it is stated once, plainly, at startup.
