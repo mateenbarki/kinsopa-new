@@ -221,10 +221,17 @@ user-token flow rather than guessing.
 
 ## 8. Media and limits
 
-From the capability config: 10 images up to 10MB each (JPEG/PNG/WebP), or one video up to
-4GB and 4 hours. Images and video cannot be combined. Text-only is allowed. 63,206 characters.
-No published `postsPer24h` cap — Meta rate-limits per app/Page instead (BUC), so treat HTTP
-429 / `(#32)` as the signal.
+From the capability config: 10 images up to 10MB each, or one video up to 4GB and 4 hours.
+Images and video cannot be combined. Text-only is allowed. 63,206 characters.
+
+- Page photos accept `.jpeg`, `.png`, `.gif`, `.tiff`, `.bmp` — **not WebP**. Kinsopa accepts
+  WebP and converts it, because every image render is JPEG anyway.
+- Meta publishes no photo-count cap, no feed-video size/duration limit and no text limit on
+  the reference pages; the numbers above are product limits, and the provider's error is
+  shown per target if a Page rejects one.
+- Facebook Reels are capped at 30 API-published posts per 24 hours.
+- No published `postsPer24h` cap for feed posts — Meta rate-limits per app/Page instead
+  (BUC: `4800 × engaged users` in 24 h), so treat HTTP 429 / `(#32)` as the signal.
 
 ## 9. Data deletion and compliance
 

@@ -1,10 +1,20 @@
 import { eq } from 'drizzle-orm';
 import { db } from '../db/client.js';
-import { memberships, posts, users, workspaces } from '../db/schema.js';
+import { memberships, posts, socialAccounts, users, workspaces } from '../db/schema.js';
 import { DEMO_CLERK_ID } from '../auth/demo.js';
 
 const DEMO_SLUG = 'demo-workspace';
 const DEMO_EMAIL = 'demo@kinsopa.test';
+
+/**
+ * The accounts the demo workspace shows in the composer. They exist so the UI can
+ * be driven end to end; none of them can publish, because there is no credential.
+ */
+const DEMO_CONNECTIONS = [
+  { platform: 'facebook' as const, displayName: 'Demo Page' },
+  { platform: 'instagram' as const, displayName: 'demo.studio' },
+  { platform: 'tiktok' as const, displayName: 'demostudio' },
+];
 
 const DEMO_DRAFTS = [
   'Our new collection is live. Here is the first look, plus what changed and why.',
@@ -70,5 +80,22 @@ export async function ensureDemoAccount(): Promise<void> {
         status: 'draft' as const,
       })),
     );
+  }
+
+  // Sample connections so the composer, uploads and scheduling can be exercised
+  // without real provider credentials. They carry no credential row at all, so
+  // publishing to one fails with "reconnect this account" — never a fake success.
+  for (const sample of DEMO_CONNECTIONS) {
+    await db
+      .insert(socialAccounts)
+      .values({
+        workspaceId: workspace.id,
+        platform: sample.platform,
+        externalId: `demo-${sample.platform}`,
+        displayName: sample.displayName,
+        status: 'connected',
+        metadata: { demo: true },
+      })
+      .onConflictDoNothing();
   }
 }

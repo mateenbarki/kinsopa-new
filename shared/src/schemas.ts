@@ -69,8 +69,10 @@ export const updateMemberRoleSchema = z.object({
 });
 
 export const mediaItemSchema = z.object({
-  /** Client-side identifier; media itself is never stored by Kinsopa. */
+  /** Client-side identifier. */
   id: z.string().min(1).max(120),
+  /** The stored asset this item points at. Files live in the media store. */
+  assetId: uuidSchema.optional(),
   kind: z.enum(['image', 'video']),
   mimeType: z.string().min(1).max(120),
   sizeBytes: z.number().int().nonnegative(),
@@ -78,6 +80,8 @@ export const mediaItemSchema = z.object({
   height: z.number().int().positive().nullable().optional(),
   durationSec: z.number().nonnegative().nullable().optional(),
   altText: z.string().max(1000).optional(),
+  /** The user's decision when the file's ratio does not fit the platform. */
+  fit: z.enum(['crop', 'pad']).nullable().optional(),
 });
 
 export type MediaItem = z.infer<typeof mediaItemSchema>;
@@ -101,12 +105,62 @@ export const postTypeSchema = z.enum(['text', 'image', 'video', 'story']);
 
 export type PostType = z.infer<typeof postTypeSchema>;
 
+/** A date the browser sends as ISO 8601; anything unparseable is rejected. */
+const isoDateTime = z
+  .string()
+  .trim()
+  .refine((value) => !Number.isNaN(Date.parse(value)), 'Enter a valid date and time.');
+
+/** One account's part of a post: what actually gets published there. */
+export const publishTargetSchema = z.object({
+  socialAccountId: uuidSchema,
+  body: z.string().max(63206).default(''),
+  hashtags: z.array(z.string().max(120)).max(30).default([]),
+  media: z
+    .array(
+      z.object({
+        assetId: uuidSchema,
+        fit: z.enum(['crop', 'pad']).nullable().default(null),
+      }),
+    )
+    .max(35)
+    .default([]),
+  options: z.record(z.string(), z.unknown()).default({}),
+});
+
+export type PublishTargetInput = z.infer<typeof publishTargetSchema>;
+
+export const publishPostSchema = z.object({
+  postType: postTypeSchema,
+  body: z.string().max(63206).default(''),
+  hashtags: z.array(z.string().max(120)).max(30).default([]),
+  targets: z.array(publishTargetSchema).min(1, 'Pick at least one account.'),
+  /** Absent or null publishes now; a date schedules the post. */
+  scheduledAt: isoDateTime.nullable().optional(),
+  /** IANA zone the user scheduled in, kept for display only. */
+  timeZone: z.string().max(64).optional(),
+});
+
+export type PublishPostInput = z.infer<typeof publishPostSchema>;
+
+/** Start a direct-to-store upload; the browser then PUTs each part. */
+export const startUploadSchema = z.object({
+  fileName: z.string().min(1).max(255),
+  mimeType: z.string().min(1).max(120),
+  sizeBytes: z.number().int().positive(),
+  kind: z.enum(['image', 'video']),
+});
+
 export const createPostSchema = z.object({
   body: z.string().max(63206).default(''),
   hashtags: z.array(z.string().max(120)).max(30).default([]),
   /** Accounts the post is prepared for. Empty is allowed for a plain draft. */
   socialAccountIds: z.array(uuidSchema).max(75).default([]),
   postType: postTypeSchema.default('text'),
+  /** What each account gets, including its files. Preferred over socialAccountIds. */
+  targets: z.array(publishTargetSchema).max(75).optional(),
+  scheduledAt: isoDateTime.nullable().optional(),
+  timeZone: z.string().max(64).optional(),
 });
 
 export const updatePostSchema = z.object({
@@ -114,10 +168,13 @@ export const updatePostSchema = z.object({
   hashtags: z.array(z.string().max(120)).max(30).optional(),
   socialAccountIds: z.array(uuidSchema).max(75).optional(),
   postType: postTypeSchema.optional(),
+  targets: z.array(publishTargetSchema).max(75).optional(),
+  scheduledAt: isoDateTime.nullable().optional(),
+  timeZone: z.string().max(64).optional(),
 });
 
 export const listPostsQuerySchema = z.object({
-  status: z.enum(['all', 'draft', 'published', 'failed']).default('all'),
+  status: z.enum(['all', 'draft', 'scheduled', 'published', 'failed']).default('all'),
   platform: platformSchema.optional(),
   q: z.string().trim().max(200).optional(),
   limit: z.coerce.number().int().min(1).max(100).default(20),

@@ -54,12 +54,12 @@ export function CreatePostPage() {
               <span className="font-heading text-[17px] font-semibold text-ink">{type.label}</span>
               <span className="text-[13.5px] leading-6 text-muted">{type.description}</span>
               <span className="mt-auto flex flex-wrap items-center gap-2 pt-2">
-                {type.platforms.map((platform) => (
+                {type.livePlatforms.map((platform) => (
                   <PlatformIcon key={platform} platform={platform} size={16} />
                 ))}
                 <span className="sr-only">
                   Works with{' '}
-                  {type.platforms.map((platform) => PLATFORM_CAPABILITIES[platform].label).join(', ')}
+                  {type.livePlatforms.map((platform) => PLATFORM_CAPABILITIES[platform].label).join(', ')}
                 </span>
               </span>
             </Link>
@@ -72,6 +72,10 @@ export function CreatePostPage() {
           Connect more accounts
         </Link>{' '}
         to reach more people with every post.
+      </p>
+      <p className="mt-2 text-[12.5px] text-muted">
+        LinkedIn, YouTube, Threads and Pinterest are coming soon — they are not offered as publishing
+        targets yet.
       </p>
     </>
   );

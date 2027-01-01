@@ -1,7 +1,9 @@
 # Media relay
 
-Kinsopa is a bridge: it never stores users' media. Files pass through the API to the
-platform and are deleted. There is no media library.
+Kinsopa keeps a post's media only while a post needs it. A file is uploaded straight to the
+media store, rendered into the format each platform wants, served to the provider through a
+short-lived signed link, and deleted once nothing references it. There is no media library the
+user browses.
 
 ---
 
@@ -9,12 +11,21 @@ platform and are deleted. There is no media library.
 
 | Piece | Where |
 | --- | --- |
-| `temp_uploads` table | `api/src/db/schema.ts` — `path`, `size_bytes`, `mime`, `checksum`, `expires_at`, `deleted_at` |
-| Env | `MAX_UPLOAD_MB` (default 250), `MEDIA_TMP_DIR` (default `/tmp/kinsopa-media`), `MIN_FREE_DISK_MB` (default 512) |
+| `media_assets` / `media_renders` tables | `api/src/db/schema.ts` — the uploaded original plus one row per processed render (profile, bytes, dimensions, cache key) |
+| `temp_uploads` table | `api/src/db/schema.ts` — legacy part-upload bookkeeping |
+| Env | `MEDIA_DIR` (default `/data/media`), `MEDIA_PUBLIC_BASE`, `MEDIA_URL_SECRET`, `MEDIA_TMP_DIR`, `MAX_UPLOAD_MB` (250), `UPLOAD_PART_MB` (8), `MIN_FREE_DISK_MB`, `MEDIA_RETENTION_HOURS` (720) |
 | Media rules per platform | `PLATFORM_CAPABILITIES[key].media` (counts, MIME types, byte limits, aspect, duration, `requiresJpeg`) |
-| Validation | `validateVariantContent()` in `shared/src/schemas.ts` |
-| Signed URL helper | `signPayload()` in `api/src/lib/crypto.ts` (HMAC-SHA256, built for this) |
-| Upload/purge routes | **Not built** |
+| Which rule applies per post type | `mediaRuleFor()` in `shared/src/postRules.ts` |
+| Validation | `checkTarget()` in `shared/src/postRules.ts` — the composer and the API call the same function |
+| Upload routes | `api/src/routes/media.ts` — `POST /v1/workspaces/:workspaceId/media` (signed part session), `PUT /v1/media/part?assetId&part&exp&sig` (raw bytes, one part), `POST /v1/workspaces/:workspaceId/media/:mediaId/complete`, `GET /v1/workspaces/:workspaceId/media` (recent uploads), `DELETE …/:mediaId`, and `GET /v1/media/:assetId` (the signed link a provider fetches) |
+| Probe / render | `api/src/media/probe.ts` (ffprobe), `api/src/media/process.ts` (sharp for JPEG, ffmpeg for H.264/AAC MP4) |
+| Store and cleanup | `api/src/services/media.ts` — `cleanupUnreferencedAssets()` deletes files older than `MEDIA_RETENTION_HOURS` that no variant references, plus abandoned uploads |
+| Signed URL helper | `api/src/media/sign.ts` (HMAC-SHA256 over asset, part and expiry) |
+| Publish-time preparation | `api/src/publish/media.ts` — picks the render each target needs, reusing the render cache |
+
+Uploading is a session, not a request body: the API signs one URL per part, the browser PUTs
+each part directly, and only the final `complete` call probes the file. No file body passes
+through a JSON handler.
 
 `MediaItem` (shared) already carries `kind`, `mimeType`, `sizeBytes`, `width`, `height`,
 `durationSec` — the composer sends it with the variant, and the server must not trust it for

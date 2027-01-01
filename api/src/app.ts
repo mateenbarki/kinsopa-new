@@ -10,6 +10,8 @@ import { healthRoutes } from './routes/health.js';
 import { meRoutes } from './routes/me.js';
 import { workspaceRoutes } from './routes/workspaces.js';
 import { postRoutes } from './routes/posts.js';
+import { mediaRoutes } from './routes/media.js';
+import { publishRoutes } from './routes/publish.js';
 import { connectionRoutes } from './routes/connections.js';
 import { oauthRoutes } from './routes/oauth.js';
 import { publicRoutes } from './routes/public.js';
@@ -94,18 +96,6 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
     }
   });
 
-  await app.register(healthRoutes);
-  await app.register(publicRoutes);
-  await app.register(demoRoutes);
-  await app.register(webhookRoutes);
-  await app.register(billingRoutes);
-  await app.register(meRoutes);
-  await app.register(workspaceRoutes);
-  await app.register(postRoutes);
-  await app.register(connectionRoutes);
-  await app.register(oauthRoutes);
-  await app.register(invitationRoutes);
-
   app.setNotFoundHandler((_request, reply) => {
     sendError(reply, notFound('That endpoint does not exist.'));
   });
@@ -135,6 +125,20 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
     request.log.error({ err: { message: error.message, name: error.name } }, 'unhandled error');
     return sendError(reply, new ApiError(500, 'internal_error', 'Something went wrong.'));
   });
+
+  await app.register(healthRoutes);
+  await app.register(publicRoutes);
+  await app.register(demoRoutes);
+  await app.register(webhookRoutes);
+  await app.register(billingRoutes);
+  await app.register(meRoutes);
+  await app.register(workspaceRoutes);
+  await app.register(postRoutes);
+  await app.register(mediaRoutes);
+  await app.register(publishRoutes);
+  await app.register(connectionRoutes);
+  await app.register(oauthRoutes);
+  await app.register(invitationRoutes);
 
   return app;
 }

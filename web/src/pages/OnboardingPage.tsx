@@ -4,17 +4,20 @@ import { ArrowLeft, ArrowRight, Check, CheckCircle2, ExternalLink } from 'lucide
 import { PLATFORM_CAPABILITIES, PLATFORM_DISPLAY_ORDER } from '@kinsopa/shared';
 import { Logo } from '../components/Logo';
 import { Button } from '../components/ui/Button';
-import { TextArea, TextInput } from '../components/ui/Field';
+import { TextInput } from '../components/ui/Field';
 import { InfoNote } from '../components/ui/Feedback';
 import { PlatformMark } from '../components/PlatformMark';
 import { useToast } from '../components/ui/Toast';
 import { useAuthState } from '../lib/auth';
 import { useWorkspaceState } from '../lib/workspace';
 import {
-  useCreatePost,
+  useConnections,
   useCreateWorkspace,
+  usePlatforms,
+  useStartConnection,
 } from '../lib/queries';
 import { ApiClientError } from '../lib/api';
+import { errorMessage } from '../lib/errors';
 
 const STEP_KEY = 'kinsopa.onboarding.step';
 
@@ -24,7 +27,9 @@ export function OnboardingPage() {
   const { user } = useAuthState();
   const { workspaces, workspaceId, setWorkspaceId, me } = useWorkspaceState();
   const createWorkspace = useCreateWorkspace();
-  const createPost = useCreatePost(workspaceId);
+  const connections = useConnections(workspaceId);
+  const platforms = usePlatforms();
+  const startConnection = useStartConnection(workspaceId);
   const toast = useToast();
   const navigate = useNavigate();
 
@@ -37,7 +42,6 @@ export function OnboardingPage() {
     return 0;
   });
   const [name, setName] = useState('');
-  const [postBody, setPostBody] = useState('');
   const resumed = useRef(false);
 
   useEffect(() => {
@@ -193,16 +197,56 @@ export function OnboardingPage() {
               <ul className="divide-y divide-line">
                 {PLATFORM_DISPLAY_ORDER.map((key) => {
                   const caps = PLATFORM_CAPABILITIES[key];
+                  const availability = platforms.data?.platforms.find(
+                    (platform) => platform.key === key,
+                  );
+                  const state = availability?.state ?? (caps.live ? 'available' : 'coming_soon');
+                  const connected = (connections.data?.accounts ?? []).filter(
+                    (account) => account.platform === key,
+                  );
+                  const connecting =
+                    startConnection.isPending && startConnection.variables?.platform === key;
+
                   return (
-                    <li key={key} className="flex items-start gap-3 py-3">
+                    <li key={key} className="flex flex-wrap items-start gap-3 py-3">
                       <PlatformMark platform={key} size={22} />
                       <div className="min-w-0 flex-1">
                         <p className="text-[13.5px] font-semibold text-ink">{caps.label}</p>
                         <p className="text-[12.5px] leading-5 text-muted">{caps.accountRequirement}</p>
+                        {connected.length > 0 ? (
+                          <p className="mt-1 text-[12px] font-medium text-deep-green">
+                            Connected: {connected.map((account) => account.displayName).join(', ')}
+                          </p>
+                        ) : null}
                       </div>
-                      <span className="shrink-0 text-xs font-semibold text-muted">
-                        {caps.live ? null : 'Coming soon'}
-                      </span>
+                      {state === 'available' ? (
+                        <Button
+                          variant="secondary"
+                          size="sm"
+                          loading={connecting}
+                          onClick={() =>
+                            startConnection.mutate(
+                              { platform: key, redirectTo: '/onboarding' },
+                              {
+                                onSuccess: ({ authorizeUrl }) => window.location.assign(authorizeUrl),
+                                onError: (error) =>
+                                  toast.error(
+                                    errorMessage(
+                                      error,
+                                      `We could not start connecting ${caps.label}.`,
+                                    ),
+                                  ),
+                              },
+                            )
+                          }
+                        >
+                          {connected.length > 0 ? 'Connect another' : 'Connect'}
+                        </Button>
+                      ) : (
+                        <span className="shrink-0 rounded-full bg-soft px-2.5 py-1 text-[11px] font-semibold text-muted">
+                          {state === 'coming_soon' ? 'Coming soon' : 'Not available'}
+                        </span>
+                      )}
                     </li>
                   );
                 })}
@@ -221,38 +265,26 @@ export function OnboardingPage() {
 
           {step === 2 ? (
             <div className="space-y-4">
-              <TextArea
-                label="Post text"
-                value={postBody}
-                onChange={(event) => setPostBody(event.target.value)}
-                placeholder="What do you want to say?"
-                rows={5}
-                hint="Saved as a draft. Nothing is published."
-              />
+              <p className="text-[13.5px] leading-6 text-muted">
+                Posts are written in the composer: pick the accounts, attach your media, check each
+                platform’s preview and publish or schedule it. Everything you save stays here as a
+                draft until you send it.
+              </p>
+              <ul className="space-y-1.5 text-[13px] text-muted">
+                <li>· Text, image, video and story posts</li>
+                <li>· One caption, with optional per-platform versions</li>
+                <li>· Publish now or schedule for later</li>
+              </ul>
               <div className="flex flex-wrap items-center gap-2">
                 <Button
-                  loading={createPost.isPending}
-                  disabled={!workspaceId || postBody.trim().length === 0}
-                  onClick={() =>
-                    createPost.mutate(
-                      { body: postBody.trim() },
-                      {
-                        onSuccess: () => {
-                          toast.success('Draft saved.');
-                          finish();
-                        },
-                        onError: (error) =>
-                          toast.error(
-                            error instanceof ApiClientError
-                              ? error.message
-                              : 'The draft could not be saved.',
-                          ),
-                      },
-                    )
-                  }
+                  disabled={!workspaceId}
+                  onClick={() => {
+                    window.localStorage.removeItem(STEP_KEY);
+                    navigate('/app/compose?type=text');
+                  }}
                   icon={<CheckCircle2 className="size-4" aria-hidden="true" />}
                 >
-                  Save draft and finish
+                  Open the composer
                 </Button>
                 <Button variant="ghost" onClick={finish}>
                   Skip for now

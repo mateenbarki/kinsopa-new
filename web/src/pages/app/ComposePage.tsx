@@ -1,19 +1,33 @@
-import { useState } from 'react';
+import { useMemo } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { ArrowLeft } from 'lucide-react';
-import { PLATFORM_CAPABILITIES, type PlatformKey } from '@kinsopa/shared';
-import { PlatformIcon } from '../../components/brand/PlatformIcon';
-import { PostPreview } from '../../components/preview/PostPreview';
-import { PlatformMark } from '../../components/PlatformMark';
+import type { PlatformKey, PostDTO } from '@kinsopa/shared';
+import { AccountSelector } from '../../components/composer/AccountSelector';
+import { CaptionEditor } from '../../components/composer/CaptionEditor';
+import { MediaDropZone } from '../../components/composer/MediaDropZone';
+import { PreviewPanel } from '../../components/composer/PreviewPanel';
+import { TikTokOptions } from '../../components/composer/TikTokOptions';
+import { useComposer } from '../../components/composer/useComposer';
 import { Button } from '../../components/ui/Button';
 import { EmptyState, ErrorState, LoadingBlock } from '../../components/ui/Feedback';
 import { useToast } from '../../components/ui/Toast';
 import { errorMessage } from '../../lib/errors';
-import { getPostType, postTypeOf, type PostTypeDefinition } from '../../lib/postTypes';
-import { useConnections, useCreatePost, usePost, useUpdatePost } from '../../lib/queries';
+import { getPostType, postTypeOf } from '../../lib/postTypes';
+import {
+  useApi,
+  useConnections,
+  usePost,
+  usePosts,
+  usePublishPost,
+  useSavePost,
+} from '../../lib/queries';
 import { useWorkspaceState } from '../../lib/workspace';
 
-/** Editor on the left, live preview on the right, actions always in reach. */
+/**
+ * The composer: accounts and files on the left, previews and the send button on
+ * the right. Every rule it enforces comes from the shared capability config, and
+ * a disabled button always says what is missing.
+ */
 export function ComposePage() {
   const [params] = useSearchParams();
   const draftId = params.get('draft');
@@ -54,99 +68,90 @@ export function ComposePage() {
       <PostEditor
         key={post.id}
         draftId={post.id}
-        type={getPostType(postTypeOf(post))}
-        initialBody={post.body}
-        initialAccountIds={post.variants
-          .filter((variant) => !variant.isOriginal && variant.socialAccountId)
-          .map((variant) => variant.socialAccountId as string)}
+        typeKey={postTypeOf(post)}
+        draft={post}
       />
     );
   }
 
-  return <PostEditor type={getPostType(params.get('type'))} initialBody="" initialAccountIds={[]} />;
+  return (
+    <PostEditor
+      typeKey={getPostType(params.get('type')).key}
+      draft={null}
+    />
+  );
 }
 
 function PostEditor({
-  type,
+  typeKey,
   draftId,
-  initialBody,
-  initialAccountIds,
+  draft,
 }: {
-  type: PostTypeDefinition;
+  typeKey: 'text' | 'image' | 'video' | 'story';
   draftId?: string;
-  initialBody: string;
-  initialAccountIds: string[];
+  draft: PostDTO | null;
 }) {
   const { workspaceId, workspace } = useWorkspaceState();
+  const type = getPostType(typeKey);
   const connections = useConnections(workspaceId);
-  const createPost = useCreatePost(workspaceId);
-  const updatePost = useUpdatePost(workspaceId, draftId ?? null);
+  const request = useApi();
+  const save = useSavePost(workspaceId, draftId ?? null);
+  const publish = usePublishPost(workspaceId);
+  const recent = usePosts(workspaceId, { status: 'all' });
   const toast = useToast();
   const navigate = useNavigate();
 
-  const [body, setBody] = useState(initialBody);
-  // `null` means "everything that fits", which is what a new post starts with.
-  const [chosen, setChosen] = useState<string[] | null>(draftId ? initialAccountIds : null);
-  const [platform, setPlatform] = useState<PlatformKey | null>(null);
-  const [view, setView] = useState<'edit' | 'preview'>('edit');
+  const composer = useComposer({
+    workspaceId,
+    postType: type.key,
+    accounts: connections.data?.accounts ?? [],
+    draft: draft ?? null,
+    request: request as never,
+  });
 
-  const compatible = (connections.data?.accounts ?? []).filter(
-    (account) =>
-      account.status !== 'disconnected' &&
-      type.platforms.includes(account.platform as PlatformKey),
+  const pastCaptions = useMemo(
+    () =>
+      [...new Set((recent.data?.posts ?? []).map((post) => post.body.trim()).filter(Boolean))]
+        .filter((body) => body !== composer.caption.trim())
+        .slice(0, 6),
+    [recent.data, composer.caption],
   );
-  const selected = chosen ?? (draftId ? [] : compatible.map((account) => account.id));
-  const firstSelected = compatible.find((account) => selected.includes(account.id));
-  const activePlatform: PlatformKey =
-    platform && type.platforms.includes(platform)
-      ? platform
-      : ((firstSelected?.platform as PlatformKey | undefined) ?? type.platforms[0]!);
 
-  const limit = PLATFORM_CAPABILITIES[activePlatform].text.maxChars;
-  const tooLong = body.length > limit;
-  const saving = createPost.isPending || updatePost.isPending;
+  const onError = (error: unknown, fallback: string) => toast.error(errorMessage(error, fallback));
 
-  const toggleAccount = (accountId: string) =>
-    setChosen((current) => {
-      const list = current ?? (draftId ? [] : compatible.map((account) => account.id));
-      return list.includes(accountId)
-        ? list.filter((id) => id !== accountId)
-        : [...list, accountId];
-    });
-
-  const save = () => {
-    const onError = (error: unknown) =>
-      toast.error(errorMessage(error, 'Your draft couldn’t be saved.'));
-
-    if (draftId) {
-      updatePost.mutate(
-        { body: body.trim(), socialAccountIds: selected, postType: type.key },
-        {
-          onSuccess: () => {
-            toast.success('Draft updated.');
-            navigate('/app/home');
-          },
-          onError,
-        },
-      );
-      return;
+  const saveDraft = async () => {
+    try {
+      await save.mutateAsync(composer.payload());
+      toast.success(draftId ? 'Draft updated.' : 'Draft saved.');
+      navigate('/app/posts?tab=draft');
+    } catch (error) {
+      onError(error, 'Your draft couldn’t be saved.');
     }
+  };
 
-    createPost.mutate(
-      { body: body.trim(), socialAccountIds: selected, postType: type.key },
-      {
-        onSuccess: () => {
-          toast.success('Draft saved.');
-          navigate('/app/posts?tab=draft');
-        },
-        onError,
-      },
-    );
+  const publishNow = async () => {
+    const payload = composer.payload();
+    try {
+      let postId = draftId ?? null;
+      if (!postId) {
+        const created = await save.mutateAsync(payload);
+        postId = created.post.id;
+      }
+      await publish.mutateAsync({ postId, payload });
+      toast.success(
+        composer.schedule.enabled
+          ? 'Scheduled. It will publish even if you close the browser.'
+          : 'Sent to your accounts.',
+      );
+      navigate(`/app/posts?tab=${composer.schedule.enabled ? 'scheduled' : 'all'}`);
+    } catch (error) {
+      onError(error, 'That post could not be sent.');
+    }
   };
 
   return (
     <>
-      <header className="pb-5">
+      <header className="pb-4">
         <Link
           to="/app/create"
           className="inline-flex items-center gap-1.5 rounded-control border border-line bg-surface px-3 py-2 text-[13px] font-medium text-ink transition-colors hover:bg-soft"
@@ -158,111 +163,55 @@ function PostEditor({
           {draftId ? 'Edit draft' : `New ${type.label.toLowerCase()}`}
         </h1>
         <p className="mt-1 text-sm text-muted">
-          {draftId
-            ? 'Only drafts can be changed. Your text follows to every account below.'
+          {type.key === 'story'
+            ? 'Pick the accounts this story goes to. One image or video, no caption.'
             : `Pick the accounts this ${type.label.toLowerCase()} goes to.`}
         </p>
       </header>
 
-      <div
-        role="tablist"
-        aria-label="Composer view"
-        className="mb-3 grid grid-cols-2 rounded-control border border-line p-1 lg:hidden"
-      >
-        {(['edit', 'preview'] as const).map((value) => (
-          <button
-            key={value}
-            type="button"
-            role="tab"
-            aria-selected={view === value}
-            onClick={() => setView(value)}
-            className={`rounded-control py-1.5 text-[13px] font-semibold capitalize transition-colors ${view === value ? 'bg-rose text-white' : 'text-muted hover:text-ink'}`}
-          >
-            {value}
-          </button>
-        ))}
-      </div>
+      <div className="grid gap-3 pb-16 lg:grid-cols-[minmax(0,1fr)_360px] lg:items-start">
+        <div className="space-y-3">
+          <AccountSelector composer={composer} />
+          <MediaDropZone composer={composer} postType={type.key} />
+          <CaptionEditor composer={composer} postType={type.key} pastCaptions={pastCaptions} />
+          <TikTokOptions composer={composer} postType={type.key} />
 
-      <div className="grid gap-4 pb-24 lg:grid-cols-[minmax(0,1fr)_380px]">
-        <section className={`${view === 'edit' ? '' : 'hidden'} rounded-card border border-line bg-surface lg:block`}>
-          <div className="flex flex-wrap items-center gap-2 border-b border-line px-4 py-3 text-[13px]">
-            {compatible.length ? (
-              compatible.map((account) => {
-                const on = selected.includes(account.id);
-                return (
-                  <button
-                    key={account.id}
-                    type="button"
-                    aria-pressed={on}
-                    onClick={() => toggleAccount(account.id)}
-                    className={`flex items-center gap-1.5 rounded-control border px-2.5 py-1 transition-colors ${
-                      on
-                        ? 'border-rose bg-accent-soft font-medium text-ink'
-                        : 'border-line text-muted hover:bg-soft hover:text-ink'
-                    }`}
-                  >
-                    <PlatformMark platform={account.platform} size={14} />
-                    {account.displayName}
-                  </button>
-                );
-              })
-            ) : (
-              <span className="text-muted">
-                No accounts connected for this kind of post.{' '}
-                <Link to="/app/connections" className="font-semibold text-rose underline transition-colors hover:text-rose-hover">
-                  Connect one
-                </Link>
-              </span>
-            )}
+          {composer.selectedAccounts.length === 0 ? (
+            <p className="rounded-card border border-line bg-canvas px-3 py-2.5 text-[12.5px] text-muted">
+              Nothing is selected yet.{' '}
+              <Link to="/app/connections" className="font-semibold text-rose underline hover:text-rose-hover">
+                Connect an account
+              </Link>{' '}
+              or pick one above.
+            </p>
+          ) : null}
+
+          <div className="flex justify-end lg:hidden">
+            <Button variant="ghost" onClick={saveDraft} loading={save.isPending}>
+              Save to drafts
+            </Button>
           </div>
-          <label htmlFor="post-body" className="sr-only">
-            Post text
-          </label>
-          <textarea
-            id="post-body"
-            value={body}
-            onChange={(event) => setBody(event.target.value)}
-            placeholder="What do you want to say?"
-            autoFocus
-            className="block min-h-[320px] w-full resize-y bg-transparent px-4 py-4 text-[15px] leading-7 text-ink outline-none"
-          />
-          <p className={`border-t border-line px-4 py-2.5 text-xs tabular-nums ${tooLong ? 'font-semibold text-[#a3231f]' : 'text-muted'}`}>
-            {body.length.toLocaleString()} / {limit.toLocaleString()} for {PLATFORM_CAPABILITIES[activePlatform].label}
-          </p>
-        </section>
+        </div>
 
-        <aside className={`${view === 'preview' ? '' : 'hidden'} rounded-card border border-line bg-soft p-4 lg:block`} aria-label="Preview">
-          <div className="mb-4 flex flex-wrap justify-center gap-1">
-            {type.platforms.map((key) => (
-              <button
-                key={key}
-                type="button"
-                aria-pressed={activePlatform === key}
-                aria-label={`Preview for ${PLATFORM_CAPABILITIES[key].label}`}
-                onClick={() => setPlatform(key)}
-                className={`rounded-control border p-2 transition-colors ${activePlatform === key ? 'border-rose bg-surface' : 'border-transparent hover:bg-surface'}`}
-              >
-                <PlatformIcon platform={key} size={18} />
-              </button>
-            ))}
-          </div>
-          <PostPreview
-            platform={activePlatform}
-            name={workspace?.name ?? 'Your brand'}
-            text={body || 'Your text appears here.'}
+        <div className="lg:sticky lg:top-4">
+          <PreviewPanel
+            composer={composer}
+            postType={type.key}
+            brandName={workspace?.name ?? 'Your brand'}
+            publishing={publish.isPending}
+            saving={save.isPending}
+            onPublish={publishNow}
+            onSaveDraft={saveDraft}
           />
-        </aside>
-      </div>
-
-      <div className="fixed inset-x-0 bottom-14 z-20 border-t border-line bg-white/95 px-4 py-3 backdrop-blur lg:bottom-0 lg:left-[248px]">
-        <div className="mx-auto flex w-full max-w-[1100px] flex-wrap items-center justify-end gap-2">
-          <span className="mr-auto hidden text-xs text-muted sm:block">
-            Drafts keep your text, not your files.
-          </span>
-          <Button variant="secondary" onClick={save} loading={saving} disabled={!body.trim()}>
-            {draftId ? 'Save changes' : 'Save draft'}
-          </Button>
-          <Button disabled>Publish · Coming soon</Button>
+          {composer.selectedAccounts.length > 0 ? (
+            <p className="mt-2 px-1 text-[11px] leading-snug text-muted">
+              Publishing to{' '}
+              {composer.selectedAccounts
+                .map((account) => `${account.displayName} (${account.platform as PlatformKey})`)
+                .join(', ')}
+              . Each account publishes on its own; one failing never blocks the others.
+            </p>
+          ) : null}
         </div>
       </div>
     </>

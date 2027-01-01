@@ -22,12 +22,17 @@ export function Faq() {
         <PlatformRow size="small" className="mt-4 flex" />
       </Item>
       <Item question="Do you store my files?">
-        No. Your media passes through and is then deleted. We keep your text and the links to your posts.
+        For as long as a post needs them. Your files are stored so each platform can fetch them,
+        and anything no longer attached to a post is deleted after 30 days. We keep your text and
+        the links to your posts.
       </Item>
       <Item question="Do you need my social passwords?">
         No. You sign in on each platform’s own page, and you can disconnect an account at any time.
       </Item>
-      <Item question="Can I schedule posts?">Coming soon.</Item>
+      <Item question="Can I schedule posts?">
+        Yes. Pick a day and a time in the composer, in your own time zone, and the post goes out
+        then.
+      </Item>
       <Item question="Can I cancel?">
         Yes, any time from Billing. You keep access until the end of the period you paid for, and nothing is deleted.
       </Item>

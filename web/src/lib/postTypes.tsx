@@ -1,5 +1,10 @@
 import { AlignLeft, Image as ImageIcon, Video, CircleDot, type LucideIcon } from 'lucide-react';
-import type { PlatformKey, PostDTO } from '@kinsopa/shared';
+import {
+  PLATFORM_CAPABILITIES,
+  platformsForPostType,
+  type PlatformKey,
+  type PostDTO,
+} from '@kinsopa/shared';
 
 export type PostTypeKey = 'text' | 'image' | 'video' | 'story';
 
@@ -11,52 +16,37 @@ export interface PostTypeDefinition {
   /** The line under the title on the create page. */
   description: string;
   icon: LucideIcon;
-  /** Platforms that can carry this kind of post. */
+  /** Every platform whose capability config accepts this kind of post. */
   platforms: readonly PlatformKey[];
+  /** The subset that can actually publish today. */
+  livePlatforms: readonly PlatformKey[];
 }
 
-const IMAGE_PLATFORMS: readonly PlatformKey[] = [
-  'instagram',
-  'linkedin',
-  'facebook',
-  'tiktok',
-  'threads',
-  'pinterest',
-];
+/** The type list is derived from the capability config, never written twice. */
+function define(
+  key: PostTypeKey,
+  label: string,
+  shortLabel: string,
+  description: string,
+  icon: LucideIcon,
+): PostTypeDefinition {
+  const platforms = platformsForPostType(key);
+  return {
+    key,
+    label,
+    shortLabel,
+    description,
+    icon,
+    platforms,
+    livePlatforms: platforms.filter((platform) => PLATFORM_CAPABILITIES[platform].live),
+  };
+}
 
 export const POST_TYPES: readonly PostTypeDefinition[] = [
-  {
-    key: 'text',
-    shortLabel: 'Text',
-    label: 'Text Post',
-    description: 'Words only. The fastest way to show up everywhere.',
-    icon: AlignLeft,
-    platforms: ['linkedin', 'facebook', 'threads'],
-  },
-  {
-    key: 'image',
-    shortLabel: 'Image',
-    label: 'Image Post',
-    description: 'One picture with a caption, sized for each network.',
-    icon: ImageIcon,
-    platforms: IMAGE_PLATFORMS,
-  },
-  {
-    key: 'video',
-    shortLabel: 'Video',
-    label: 'Video Post',
-    description: 'A clip with its caption, including YouTube.',
-    icon: Video,
-    platforms: [...IMAGE_PLATFORMS, 'youtube'],
-  },
-  {
-    key: 'story',
-    shortLabel: 'Story',
-    label: 'Story Post',
-    description: 'A vertical story that disappears after a day.',
-    icon: CircleDot,
-    platforms: ['instagram', 'facebook'],
-  },
+  define('text', 'Text Post', 'Text', 'Words only. The fastest way to show up everywhere.', AlignLeft),
+  define('image', 'Image Post', 'Image', 'One picture with a caption, sized for each network.', ImageIcon),
+  define('video', 'Video Post', 'Video', 'A clip with its caption, including YouTube.', Video),
+  define('story', 'Story Post', 'Story', 'A vertical story that disappears after a day.', CircleDot),
 ];
 
 export function isPostType(value: unknown): value is PostTypeKey {
@@ -71,5 +61,5 @@ export function getPostType(key: unknown): PostTypeDefinition {
 export function postTypeOf(post: PostDTO | undefined): PostTypeKey {
   const original = post?.variants.find((variant) => variant.isOriginal) ?? post?.variants[0];
   const value = original?.options?.postType;
-  return isPostType(value) ? value : 'text';
+  return isPostType(value) ? value : (post?.postType ?? 'text');
 }

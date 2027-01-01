@@ -30,7 +30,8 @@ export function Scheduling() {
             </MarketingButtonLink>
           </div>
           <p className="mt-4 text-[15px] text-muted">
-            Scheduling is coming soon. You can publish to every account today.
+            Pick a day and a time in the composer, in your own time zone, and Kinsopa publishes
+            the post for you.
           </p>
         </div>
       </div>

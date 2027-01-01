@@ -27,8 +27,13 @@ export interface MediaRule {
   /** How many files the platform accepts in one post. */
   min: number;
   max: number;
-  /** MIME types accepted, `image/*` style prefixes allowed. */
+  /** MIME types the platform itself accepts, `image/*` style prefixes allowed. */
   mimeTypes: string[];
+  /**
+   * Input formats the pipeline can convert into `mimeTypes`. Absent means only
+   * `mimeTypes` are accepted. A file listed here is converted, never rejected.
+   */
+  accepts?: string[];
   /** Hard per-file byte limit. */
   maxBytesPerFile: number;
   /** Aspect ratio range as width:height, e.g. { min: 0.8, max: 1.91 }. */
@@ -84,6 +89,29 @@ export interface PlatformCapabilities {
     editPublished: boolean;
     deletePublished: boolean;
   };
+  /** Which kinds of post this platform accepts through Kinsopa. */
+  postTypes: {
+    text: boolean;
+    image: boolean;
+    video: boolean;
+    story: boolean;
+  };
+  /** Story media rules. Stories never carry a caption. Null when unsupported. */
+  story: {
+    image: MediaRule;
+    video: MediaRule;
+  } | null;
+  /**
+   * Vertical short-video rules, applied when a video is 9:16 (Reels). Feed video
+   * rules in `media.video` apply otherwise.
+   */
+  reel: {
+    durationSec: { min: number; max: number };
+    minWidth: number;
+    minHeight: number;
+  } | null;
+  /** True when a post may carry more than one image as a carousel. */
+  carousel: boolean;
 }
 
 /**
@@ -145,7 +173,10 @@ export const PLATFORM_CAPABILITIES: Record<PlatformKey, PlatformCapabilities> = 
       images: {
         min: 1,
         max: 10,
-        mimeTypes: ['image/jpeg', 'image/png', 'image/webp'],
+        // Facebook Pages take JPEG and PNG; WebP is not a Page photo format, so it
+        // is converted to JPEG like every other render (see renderProfileFor).
+        mimeTypes: ['image/jpeg', 'image/png'],
+        accepts: ['image/jpeg', 'image/png', 'image/webp', 'image/heic', 'image/heif'],
         maxBytesPerFile: 10 * MB,
       },
       video: {
@@ -157,6 +188,25 @@ export const PLATFORM_CAPABILITIES: Record<PlatformKey, PlatformCapabilities> = 
       },
       notes: ['Images and video cannot be combined in one Facebook post.'],
     },
+    postTypes: { text: true, image: true, video: true, story: true },
+    story: {
+      image: {
+        min: 1,
+        max: 1,
+        mimeTypes: ['image/jpeg', 'image/png'],
+        accepts: ['image/jpeg', 'image/png', 'image/webp', 'image/heic', 'image/heif'],
+        maxBytesPerFile: 10 * MB,
+      },
+      video: {
+        min: 1,
+        max: 1,
+        mimeTypes: ['video/mp4', 'video/quicktime'],
+        maxBytesPerFile: 4 * GB,
+        durationSec: { min: 3, max: 60 },
+      },
+    },
+    reel: { durationSec: { min: 3, max: 90 }, minWidth: 540, minHeight: 960 },
+    carousel: true,
     limits: {
       postsPer24h: null,
       notes: ['Pages only — a personal profile cannot be posted to through the API.'],
@@ -195,8 +245,9 @@ export const PLATFORM_CAPABILITIES: Record<PlatformKey, PlatformCapabilities> = 
       allowsTextOnly: false,
       images: {
         min: 1,
-        max: 10,
+        max: 20,
         mimeTypes: ['image/jpeg'],
+        accepts: ['image/jpeg', 'image/png', 'image/webp', 'image/heic', 'image/heif'],
         maxBytesPerFile: 8 * MB,
         aspect: { min: 0.8, max: 1.91 },
         requiresJpeg: true,
@@ -205,7 +256,8 @@ export const PLATFORM_CAPABILITIES: Record<PlatformKey, PlatformCapabilities> = 
         min: 1,
         max: 1,
         mimeTypes: ['video/mp4', 'video/quicktime'],
-        maxBytesPerFile: 100 * MB,
+        // Reels accept up to 300 MB (story video is still capped at 100 MB below).
+        maxBytesPerFile: 300 * MB,
         durationSec: { min: 3, max: 900 },
         aspect: { min: 0.01, max: 1.91 },
       },
@@ -214,9 +266,37 @@ export const PLATFORM_CAPABILITIES: Record<PlatformKey, PlatformCapabilities> = 
         'Every Instagram post needs at least one image or video.',
       ],
     },
+    postTypes: { text: false, image: true, video: true, story: true },
+    story: {
+      image: {
+        min: 1,
+        max: 1,
+        mimeTypes: ['image/jpeg'],
+        accepts: ['image/jpeg', 'image/png', 'image/webp', 'image/heic', 'image/heif'],
+        maxBytesPerFile: 8 * MB,
+        requiresJpeg: true,
+      },
+      video: {
+        min: 1,
+        max: 1,
+        mimeTypes: ['video/mp4', 'video/quicktime'],
+        maxBytesPerFile: 100 * MB,
+        durationSec: { min: 3, max: 60 },
+        aspect: { min: 0.01, max: 1.91 },
+      },
+    },
+    reel: null,
+    carousel: true,
     limits: {
-      postsPer24h: 100,
-      notes: ['Carousels count as one post and can hold 2–10 items.'],
+      // Meta's docs disagree: the content-publishing rate-limit section says 100,
+      // while `media_publish`, the carousel limitations and `quota_total` all say
+      // 50. The runtime-observable one (`config.quota_total`) is 50, so that is
+      // the number to plan against; the adapter surfaces the provider's own error.
+      postsPer24h: 50,
+      notes: [
+        'Carousels count as one post and can hold up to 20 items.',
+        'Meta documents both 50 and 100 posts per 24 hours; quota_total reports 50.',
+      ],
     },
     supports: { editPublished: false, deletePublished: false },
   },
@@ -254,6 +334,10 @@ export const PLATFORM_CAPABILITIES: Record<PlatformKey, PlatformCapabilities> = 
       },
       notes: ['A carousel holds 2–20 items.'],
     },
+    postTypes: { text: true, image: true, video: true, story: false },
+    story: null,
+    reel: null,
+    carousel: true,
     limits: {
       postsPer24h: 250,
       notes: ['500 characters per post, including hashtags.'],
@@ -296,6 +380,10 @@ export const PLATFORM_CAPABILITIES: Record<PlatformKey, PlatformCapabilities> = 
       },
       notes: ['Images and video cannot be combined in one LinkedIn post.'],
     },
+    postTypes: { text: true, image: true, video: true, story: false },
+    story: null,
+    reel: null,
+    carousel: true,
     limits: {
       postsPer24h: null,
       notes: ['Access tokens expire after 60 days — Kinsopa prompts you to reconnect.'],
@@ -307,7 +395,7 @@ export const PLATFORM_CAPABILITIES: Record<PlatformKey, PlatformCapabilities> = 
     key: 'youtube',
     label: 'YouTube',
     shortLabel: 'YouTube',
-    accountRequirement: 'Your personal LinkedIn profile. Company Pages come later.',
+    accountRequirement: 'Your YouTube channel. Uploads count against the project’s daily quota.',
     scopes: ['https://www.googleapis.com/auth/youtube.upload'],
     permissions: ['Upload videos to your channel'],
     approvalRequirement:
@@ -332,6 +420,10 @@ export const PLATFORM_CAPABILITIES: Record<PlatformKey, PlatformCapabilities> = 
       },
       notes: ['Video only. Visibility and "made for kids" must be set explicitly.'],
     },
+    postTypes: { text: false, image: false, video: true, story: false },
+    story: null,
+    reel: null,
+    carousel: false,
     limits: {
       postsPer24h: null,
       notes: ['Uploads share one daily quota of 10,000 units across the whole project.'],
@@ -361,14 +453,19 @@ export const PLATFORM_CAPABILITIES: Record<PlatformKey, PlatformCapabilities> = 
       images: {
         min: 1,
         max: 35,
-        mimeTypes: ['image/jpeg', 'image/png', 'image/webp'],
+        // TikTok photo posts take WebP or JPEG. PNG is accepted here and converted,
+        // because TikTok rejects a PNG with `file_format_check_failed`.
+        mimeTypes: ['image/jpeg', 'image/webp'],
+        accepts: ['image/jpeg', 'image/png', 'image/webp', 'image/heic', 'image/heif'],
         maxBytesPerFile: 20 * MB,
       },
       video: {
         min: 1,
         max: 1,
-        mimeTypes: ['video/mp4', 'video/quicktime'],
+        mimeTypes: ['video/mp4', 'video/quicktime', 'video/webm'],
         maxBytesPerFile: 4 * GB,
+        // The documented ceiling. The binding limit is per creator
+        // (`max_video_post_duration_sec`, often 180 s); the adapter checks it.
         durationSec: { min: 1, max: 600 },
       },
       notes: [
@@ -376,9 +473,17 @@ export const PLATFORM_CAPABILITIES: Record<PlatformKey, PlatformCapabilities> = 
         'By posting, you agree to TikTok\'s Music Usage Confirmation.',
       ],
     },
+    postTypes: { text: false, image: true, video: true, story: false },
+    story: null,
+    reel: null,
+    carousel: true,
     limits: {
-      postsPer24h: null,
-      notes: ['Unaudited apps post privately only — Kinsopa labels this before you publish.'],
+      // TikTok's own guidance is ~15 posts per creator per day, shared by every
+      // API client; an unaudited app may post for at most 5 users in 24 hours.
+      postsPer24h: 15,
+      notes: [
+        'Unaudited apps post privately only, and for at most 5 users in 24 hours — Kinsopa labels this before you publish.',
+      ],
     },
     supports: { editPublished: false, deletePublished: false },
   },
@@ -421,6 +526,10 @@ export const PLATFORM_CAPABILITIES: Record<PlatformKey, PlatformCapabilities> = 
       },
       notes: ['Up to 4 images, or one video — never both.'],
     },
+    postTypes: { text: true, image: true, video: true, story: false },
+    story: null,
+    reel: null,
+    carousel: true,
     limits: {
       postsPer24h: null,
       notes: ['Every post is charged by X. Not available on any plan yet.'],
@@ -463,6 +572,10 @@ export const PLATFORM_CAPABILITIES: Record<PlatformKey, PlatformCapabilities> = 
       },
       notes: ['Every Pin needs an image or a video, and a board.'],
     },
+    postTypes: { text: false, image: true, video: true, story: false },
+    story: null,
+    reel: null,
+    carousel: false,
     limits: {
       postsPer24h: null,
       notes: ['Trial access Pins are only visible to you.'],

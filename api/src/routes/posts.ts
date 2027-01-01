@@ -29,6 +29,9 @@ export const postRoutes: FastifyPluginAsync = async (app) => {
       hashtags: body.hashtags,
       socialAccountIds: body.socialAccountIds,
       postType: body.postType,
+      ...(body.targets ? { targets: body.targets } : {}),
+      ...(body.scheduledAt ? { scheduledAt: new Date(body.scheduledAt) } : {}),
+      ...(body.timeZone ? { timeZone: body.timeZone } : {}),
     });
 
     await recordAudit({
@@ -61,6 +64,11 @@ export const postRoutes: FastifyPluginAsync = async (app) => {
         ...(body.hashtags !== undefined ? { hashtags: body.hashtags } : {}),
         ...(body.socialAccountIds !== undefined ? { socialAccountIds: body.socialAccountIds } : {}),
         ...(body.postType !== undefined ? { postType: body.postType } : {}),
+        ...(body.targets !== undefined ? { targets: body.targets } : {}),
+        ...(body.scheduledAt !== undefined
+          ? { scheduledAt: body.scheduledAt ? new Date(body.scheduledAt) : null }
+          : {}),
+        ...(body.timeZone !== undefined ? { timeZone: body.timeZone } : {}),
       }),
     };
   });

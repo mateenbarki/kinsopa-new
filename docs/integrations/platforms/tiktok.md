@@ -152,16 +152,23 @@ POST https://open.tiktokapis.com/v2/post/publish/content/init/
 - `PULL_FROM_URL` requires every URL to be on a **verified domain** (verify it in the TikTok
   developer console: `api.kinsopa.com`). Signed media URLs from `media-relay.md` satisfy the
   fetch, but the domain must be verified first.
-- Up to 35 images, JPEG/PNG/WebP.
+- Up to 35 images. TikTok accepts **WebP or JPEG only** — a PNG is rejected with
+  `file_format_check_failed`, so Kinsopa accepts PNG and converts it (the pipeline always
+  renders JPEG).
 
 ## 7. Media and limits
 
-- Video: MP4/MOV, up to 4GB, 1–600 seconds (TikTok enforces the account's own max — read it
-  from `creator_info`).
-- Caption: 2,200 characters, 20 hashtags, no clickable links.
+- Video: MP4/MOV/WebM, up to 4GB, 1–600 seconds (TikTok enforces the account's own max — read
+  it from `creator_info.max_video_post_duration_sec`, often 180 s).
+- Caption: 2,200 characters for a video title; a photo post has a 90-character title and a
+  4,000-character description. No clickable links.
+- Hashtags: TikTok documents no cap; the 20 in the config is a product choice, and tags only
+  consume caption length.
 - No text-only posts.
-- Posting endpoints are rate-limited per access token (roughly 6 requests/minute). Serialise
-  uploads per account.
+- Volume: roughly 15 posts per creator per day across all API clients, and an unaudited app
+  may post for at most 5 users in 24 hours.
+- Posting endpoints are rate-limited per access token: creator info 20/min, post init 6/min,
+  status 30/min. Serialise uploads per account.
 
 ## 8. Unaudited vs audited
 
