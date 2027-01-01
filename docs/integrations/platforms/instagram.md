@@ -1,150 +1,207 @@
-# Instagram (Business or Creator, Instagram Login)
+# Instagram (Business or Creator, Unified Login)
 
-Publishes to an Instagram **Business or Creator** account through **Business Login for
-Instagram** — Meta's *Instagram API with Instagram Login*. The account needs **no Facebook
-Page**, and the user never signs in with Facebook for this integration. Facebook Pages are a
-separate integration (`facebook.md`). Capability config: `PLATFORM_CAPABILITIES.instagram`.
+Publishes to an Instagram **Business or Creator** account through **Instagram API with
+Unified Login** — the setup Meta recommends for new integrations and the only one a newly
+created app can use. The client logs in with **Instagram** (the same dialog also offers
+Facebook), chooses their business portfolio and the Instagram account to share, and **no
+Facebook Page is involved**. Facebook Pages stay a separate integration (`facebook.md`).
+Capability config: `PLATFORM_CAPABILITIES.instagram`.
 
 > Instagram changes its publishing API and review rules regularly. Verify endpoints and
 > limits against Meta's current docs before shipping.
 
 ---
 
-## 1. What you need before starting
+## 1. Why Unified Login
 
-- An Instagram **professional** account — Business or Creator. Personal accounts cannot
-  authorize the API at all.
-- **No Facebook Page.** Instagram Login does not read Pages, and a Creator account without
-  one connects and publishes normally.
-- A Meta developer app with the **Instagram** product added and **Business login settings**
-  configured (Instagram App ID + Instagram App Secret). This is a different ID pair from the
-  Facebook app ID used by `facebook.md`, which is why they live in separate env variables.
-- Business Verification and App Review for `instagram_business_basic` and
-  `instagram_business_content_publish` before accounts you do not own can connect.
-- A public HTTPS URL for every image/video you publish (see `media-relay.md`).
+Meta's Instagram Platform has three setups. Only Unified Login is available to apps created
+now, and it is the only one that both keeps the Instagram-native login and drops the Page:
 
-## 2. Why Instagram Login, not Facebook Login
+| | **Instagram API with Unified Login** (this repo) | Instagram API with Instagram Login | Instagram API with Facebook Login |
+| --- | --- | --- | --- |
+| Client logs in with | **Instagram or Facebook** | Instagram | Facebook |
+| Facebook Page | **Not required** | Not required | Required |
+| Business portfolio | **Required** (client picks one) | Not required | Depends |
+| App Dashboard | **API setup with Unified login** | API setup with Instagram login | Facebook Login for Business |
+| App credentials | **Meta app ID + app secret** | Instagram app ID + secret | Meta app ID + secret |
+| Login parameter | **`config_id`** | Instagram app ID + scopes | `config_id` / scopes |
+| Access token | **Business Integration System User access token** | Instagram user token (60 days) | User or Page token |
+| API host | **`graph.facebook.com`** | `graph.instagram.com` | `graph.facebook.com` |
+| Permissions | **`instagram_*`** | `instagram_business_*` | `instagram_*` + Page permissions |
 
-| | **Instagram API with Instagram Login** (this repo) | Instagram API with Facebook Login |
-| --- | --- | --- |
-| Login | Instagram ("Business Login for Instagram") | Facebook |
-| Facebook Page | **Not required** | Required, with the IG account linked to it |
-| Token | Instagram user token, 60 days, refreshable | Facebook Page token, no expiry |
-| Host | `graph.instagram.com` (code exchange on `api.instagram.com`) | `graph.facebook.com` |
-| Scopes | `instagram_business_basic`, `instagram_business_content_publish` | `instagram_basic`, `instagram_content_publish`, `pages_show_list`, … |
-| Account id used to publish | Instagram-scoped user id (`user_id`) | IG id behind the Page |
+Two things follow from that table, and both are deliberate:
 
-Facebook keeps the Facebook-Login path; Instagram no longer touches it.
+- **New apps cannot set up "Instagram API with Instagram Login"** any more, so the
+  `instagram.com/oauth/authorize` flow and the `api.instagram.com` code exchange are gone
+  from this repo. Legacy flows such as `instagram.com/consent/?flow=ig_biz_login_oauth`
+  (what Post Bridge uses) are not offered to newly created apps either.
+- **Unified Login still gives the Instagram-first experience.** Its dialog is Facebook
+  Login for Business, but it lists *Log in with Instagram* next to Facebook, so the client
+  authenticates with their Instagram account. We send `prompt=login` so that option is
+  always shown, even when the browser already has a Facebook session.
 
-## 3. Create the developer app
+## 2. What you need
 
-1. developers.facebook.com → **Create app** → type **Business**.
-2. Add the **Instagram** product, then open **API setup with Instagram login**.
-3. **3. Set up Instagram business login → Business login settings**:
-   - Copy **Instagram App ID** → `INSTAGRAM_APP_ID`
-   - Copy **Instagram App Secret** → `INSTAGRAM_APP_SECRET`
-   - **OAuth redirect URIs**: `https://api.kinsopa.com/v1/oauth/instagram/callback`
+**In the App Dashboard**
+
+- A Meta app with the **Manage messaging & content on Instagram** use case, owned by a
+  **business portfolio** (the *API setup with Unified login* tab only appears for those),
+  and using **Facebook Login for Business** (new business apps do by default).
+- Admin role on the app.
+- An HTTPS redirect URL you control, and an HTTPS webhook endpoint.
+- App Review: **Advanced Access** for the `instagram_*` permissions in your configuration.
+  Standard Access is enough to test with people who have a role on the app.
+
+**On the client side**
+
+- An Instagram **professional** account (Business or Creator).
+- A **business portfolio** to select during login. Meta attaches one to professional
+  accounts automatically; a client with no portfolio cannot finish onboarding.
+- No Facebook Page. None is requested, read or stored.
+
+## 3. Configure the app
+
+1. App Dashboard → **Use cases → Manage messaging & content on Instagram → Customize** →
+   **API setup with Unified login**.
+2. **Step 1 — Configure your app → Create new configuration.** A configuration is the list
+   of permissions and assets you ask for; its ID is the `config_id`.
+   - **Edit permissions** to exactly: `instagram_basic`, `instagram_content_publish`.
+     (`instagram_basic` and `instagram_manage_messages` are always included by default —
+     remove `instagram_manage_messages`, the comments, and the ads permissions if Kinsopa
+     does not use them; every extra permission is extra App Review.)
+   - Leave the asset list to **an Instagram account** (the ad account is optional for the
+     client, but it still asks — remove it if you can).
+   - **Redirect URL**: `https://api.kinsopa.com/v1/oauth/instagram/callback`
      (plus `http://localhost:8787/v1/oauth/instagram/callback` for local work). It must
-     match `callbackUrl('instagram')` exactly, including the trailing path.
-4. **Permissions**: `instagram_business_basic`, `instagram_business_content_publish`.
-   Submit both for App Review with a screen recording of connect + publish.
-5. Add test accounts under **App roles** while the app is in Development mode.
+     match `callbackUrl('instagram')` exactly.
+   - **Use this configuration**, then copy the **`config_id`** (the number in the generated
+     Login URL after `config_id=`) → `INSTAGRAM_LOGIN_CONFIG_ID`.
+   - The preview also shows whether this configuration's access token expires. Kinsopa works
+     either way; leave the default (non-expiring) unless you have a reason.
+3. **Step 3 — Configure webhooks**: use the **Instagram** object on the Meta app (not the
+   "API setup with Instagram login" one) and subscribe to the fields you need.
+4. **Step 4 — App Review**: request Advanced Access for `instagram_basic` and
+   `instagram_content_publish`, then switch the app to Live.
+5. Test accounts: **Step 2 → Add account** invites an Instagram professional account as an
+   Instagram Tester; accept it in Instagram → Settings → Website permissions → Apps and
+   websites → Tester Invites.
 
-## 4. OAuth flow (what the code does)
+## 4. Kinsopa env
+
+```
+INSTAGRAM_APP_ID=…            # Meta app ID (same app as Facebook, NOT the Instagram App ID)
+INSTAGRAM_APP_SECRET=…        # Meta app secret
+INSTAGRAM_LOGIN_CONFIG_ID=…   # config_id of the Instagram configuration from step 3.2
+```
+
+All three are required: with any missing, the Connections card says "Not available" and
+names the missing variables instead of offering a Connect button that cannot work.
+
+## 5. OAuth flow (what the code does)
 
 Files: `api/src/services/oauth.ts` (`startConnection`, `runComplete`,
-`exchangeInstagramCode`, `fetchInstagramProfile`), `api/src/routes/oauth.ts`.
+`exchangeInstagramCode`, `fetchInstagramAccounts`), `api/src/routes/oauth.ts`.
 
 **a. Start** — `POST /v1/workspaces/:workspaceId/connections/instagram/start` creates the
 single-use `oauth_states` row and returns:
 
 ```
-https://www.instagram.com/oauth/authorize
-  ?client_id=<INSTAGRAM_APP_ID>
+https://www.facebook.com/v23.0/dialog/oauth
+  ?client_id=<INSTAGRAM_APP_ID>          ← the Meta app ID
+  &config_id=<INSTAGRAM_LOGIN_CONFIG_ID>
   &redirect_uri=<API_PUBLIC_URL>/v1/oauth/instagram/callback
   &response_type=code
-  &scope=instagram_business_basic,instagram_business_content_publish
-  &enable_fb_login=false        ← hides the Facebook option
+  &prompt=login                          ← always show the Instagram option
   &state=<single-use state>
 ```
 
-**b. Callback** — the browser returns to
-`GET /v1/oauth/instagram/callback?code&state`. A cancelled flow arrives as
-`?error=access_denied`, which maps to the `denied` reason. The code is valid for 1 hour and
-once only.
+No `scope` is sent: the permissions come from the configuration. `display=popup` is
+deliberately omitted — we navigate the whole window, not a popup.
 
-**c. Exchange the code** (a `POST` with the fields in the body, as Meta documents it
-with `curl -F` — never in the query string):
+**b. What the client sees** — *Log in with Instagram* (or Facebook, which we allow), then
+choose a business portfolio, then the Instagram account to share, then approve.
 
-```
-POST https://api.instagram.com/oauth/access_token
-  client_id=<INSTAGRAM_APP_ID>
-  client_secret=<INSTAGRAM_APP_SECRET>
-  grant_type=authorization_code
-  redirect_uri=<same redirect URI as above>
-  code=<code>
-→ { "data": [ { "access_token": "…", "user_id": "<IG_ID>", "permissions": "instagram_business_basic,…" } ] }
-```
+**c. Callback** — the browser returns to `GET /v1/oauth/instagram/callback?code&state`. A
+cancelled flow arrives as `?error=access_denied`, mapped to the `denied` reason.
 
-The returned token is short-lived (about an hour). Exchange it for the 60-day one:
+**d. Exchange the code** — server to server, with the **Meta app** credentials and no
+`redirect_uri`:
 
 ```
-GET https://graph.instagram.com/access_token
-  ?grant_type=ig_exchange_token
+GET https://graph.facebook.com/v27.0/oauth/access_token
+  ?client_id=<INSTAGRAM_APP_ID>
   &client_secret=<INSTAGRAM_APP_SECRET>
-  &access_token=<short-lived token>
-→ { "access_token": "…", "token_type": "bearer", "expires_in": 5183944 }
+  &code=<code>
+→ { "access_token": "…", "token_type": "bearer" }
 ```
 
-**d. Identify the account:**
+The result is a **Business Integration System User access token**: it belongs to the
+client's business portfolio, not to the person who logged in, and it covers every asset they
+shared.
+
+**e. Identify the accounts** — the token is not an Instagram account token, so `/me` is the
+business integration system user:
 
 ```
-GET https://graph.instagram.com/v23.0/me
-  ?fields=user_id,username,account_type,profile_picture_url
-  &access_token=<long-lived token>
-→ { "user_id": "<IG_ID>", "username": "…", "account_type": "Business|Media_Creator", … }
+GET https://graph.facebook.com/v27.0/me?fields=client_business_id
+→ { "client_business_id": "<CLIENT_BUSINESS_ID>", "id": "<APP_SCOPED_ID>" }
+
+GET https://graph.facebook.com/v27.0/me/assigned_instagram_accounts?fields=id,username
+→ { "data": [ { "id": "<INSTAGRAM_ACCOUNT_ID>", "username": "…" } ] }
 ```
 
-`user_id` is the **Instagram-scoped user id** the publishing endpoints take; `id` is only
-app-scoped and is used as a fallback. `account_type` of `Personal` (or anything that is not
-`Business` / `Media_Creator`) ends the flow with `no_accounts` — such an account cannot
-publish, so it is never stored.
+One stored account per shared Instagram account — a client can share several and the single
+token covers all of them. No Instagram account shared → `no_accounts`.
 
-**e. Store it.** `social_accounts`: `external_id = user_id`, `display_name = @username`,
-`avatar_url = profile_picture_url`, `scopes` from the granted `permissions`,
-`token_expires_at = now + expires_in`, `metadata = { igUserId, loginType: 'instagram',
-accountType }`. `social_credentials` holds the sealed bundle with the long-lived token, its
-`expiresAt`, and `extra.igUserId` / `extra.loginType`.
+**f. Store it.** `social_accounts`: `external_id = <INSTAGRAM_ACCOUNT_ID>`,
+`display_name = @username`, `scopes` from the capability config,
+`token_expires_at` from the exchange (null when the configuration's token does not expire),
+`metadata = { igUserId, loginType: 'instagram-unified', configId, clientBusinessId }`.
+`social_credentials` holds the sealed bundle with the token, its `expiresAt` and the same
+`extra` ids.
 
-**f. Redirect** to `WEB_ORIGIN + redirect_to` with `?connected=instagram`, or
+**g. Redirect** to `WEB_ORIGIN + redirect_to` with `?connected=instagram`, or
 `?connect=failed&platform=instagram&reason=<denied|expired|no_accounts|not_configured|provider_error>`.
 No token, code or provider body ever reaches the URL or the logs.
 
-## 5. Tokens and refresh
+## 6. Tokens, expiry and refresh
 
-- The stored token lasts **60 days**. `social_accounts.token_expires_at` mirrors it, so the
-  UI can show "Expiring" without decrypting anything.
-- `refreshInstagramToken(accountId)` in `api/src/services/oauth.ts` calls
-  `GET https://graph.instagram.com/refresh_access_token?grant_type=ig_refresh_token&access_token=…`
-  and stores the new token with a fresh 60-day expiry. Meta only refreshes tokens that are at
-  least 24 hours old and not yet expired, so a monthly job (or a check before each publish)
-  keeps accounts alive indefinitely.
-- A refused refresh marks the account `reconnect_needed` and returns `null`: the user has to
-  sign in to Instagram again. Never retry a refused token in a loop.
-- Accounts connected **before** this change used a Facebook Page token
-  (`extra.pageId`, no `loginType`). They keep working until the user disconnects, and
-  `refreshInstagramToken` returns `null` for them — they cannot be refreshed. Ask those
-  users to reconnect, which moves them onto Instagram Login.
+- The access token type is chosen in the configuration. Meta's default for a Business
+  Integration System User token is **no expiry**, in which case `token_expires_at` is null
+  and nothing needs refreshing.
+- If the configuration does set an expiry, `refreshInstagramToken(accountId)` in
+  `api/src/services/oauth.ts` re-issues it through the Business Integration System User
+  Access Token API, using the stored `client_business_id`:
 
-## 6. Publishing — container, then publish
+```
+POST https://graph.facebook.com/v27.0/<CLIENT_BUSINESS_ID>/system_user_access_tokens
+  access_token=<INSTAGRAM_APP_ID>|<INSTAGRAM_APP_SECRET>   ← app access token
+  fetch_only=true
+  scope=instagram_basic,instagram_content_publish
+→ { "access_token": "…" }
+```
 
-Instagram never accepts bytes directly. It fetches from a public URL, and every call uses
-the Instagram user token against `graph.instagram.com` with the IG_ID from `user_id`.
+  It returns `{ expiresAt }` (null when the new token does not expire), or `null` when the
+  account has to be connected again — a refused call marks the account `reconnect_needed`
+  and is never retried in a loop.
+- A token also stops working when the client removes our app from their business portfolio
+  or moves the Instagram account to another portfolio. Graph error `190` on any call means:
+  refresh once, then `reconnect_needed`.
+- Accounts stored by the retired Instagram Login flow (`loginType: 'instagram'`) cannot be
+  refreshed this way and must reconnect. Nothing was ever connected in production, but the
+  guard is kept so a stale row fails loudly instead of silently.
+
+## 7. Publishing — container, then publish
+
+Every call uses `graph.facebook.com`, the Business Integration System User token, and the
+**Instagram account ID** from `assigned_instagram_accounts` in the path. Permissions:
+`instagram_basic`, `instagram_content_publish`. Instagram fetches the media from a public
+URL, so the media relay's signed link is required (`media-relay.md`).
 
 **Single image**
 
 ```
-POST https://graph.instagram.com/v23.0/{IG_ID}/media
+POST https://graph.facebook.com/v27.0/<IG_ID>/media
   image_url=https://api.kinsopa.com/v1/media/<id>?exp=…&sig=…
   caption=<body + hashtags>
 → { id: "<creation-id>" }
@@ -154,16 +211,16 @@ POST https://graph.instagram.com/v23.0/{IG_ID}/media
 
 ```
 # one container per item
-POST /{IG_ID}/media  { image_url, is_carousel_item: true }   → id ×N
+POST /<IG_ID>/media  { image_url, is_carousel_item: true }   → id ×N
 # the carousel container
-POST /{IG_ID}/media  { media_type: "CAROUSEL", children: "<id,id,…>", caption }
+POST /<IG_ID>/media  { media_type: "CAROUSEL", children: "<id,id,…>", caption }
 → { id }
 ```
 
 **Reel / video**
 
 ```
-POST /{IG_ID}/media
+POST /<IG_ID>/media
   media_type=REELS
   video_url=<signed URL>
   caption=…
@@ -174,7 +231,7 @@ POST /{IG_ID}/media
 **Wait for the container** — poll until it is finished or errors:
 
 ```
-GET /{creation-id}?fields=status_code,status
+GET /<creation-id>?fields=status_code,status
 → status_code: EXPIRED | ERROR | FINISHED | IN_PROGRESS | PUBLISHED
 ```
 
@@ -183,20 +240,20 @@ Poll every 5 seconds, give up after ~5 minutes (`processing` → `failed` with a
 **Publish**
 
 ```
-POST /{IG_ID}/media_publish  { creation_id }
+POST /<IG_ID>/media_publish  { creation_id }
 → { id: "<media-id>" }
 ```
 
 **Live link** — the media id is not a URL:
 
 ```
-GET /{media-id}?fields=permalink
+GET /<media-id>?fields=permalink
 ```
 
 Store the permalink as `remote_url`. This is the reason `getStatus()`/post-publish lookup
 matters for Instagram: without it the Posts screen has no link.
 
-**Rate limit** — `GET /{IG_ID}/content_publishing_limit` reports usage; 100 API-published
+**Rate limit** — `GET /<IG_ID>/content_publishing_limit` reports usage; 100 API-published
 posts per rolling 24 hours per account, carousels counting as one. Enforce it before
 queueing.
 
@@ -204,7 +261,10 @@ Error mapping: `9007` / `2207026` (media not ready) → keep polling; `36003` (a
 permanent failure with the aspect hint; `4` / `17` (rate limit) → retryable; `190` → token
 (refresh, then `reconnect_needed`).
 
-## 7. Media and limits
+Resumable video uploads (`upload_type=resumable`) exist only for Facebook Login for
+Business and are not part of this setup — upload video by public URL.
+
+## 8. Media and limits
 
 - **JPEG only.** Convert PNG/WebP with `sharp` before upload and say so in the preview
   (`requiresJpeg: true` in the config).
@@ -214,41 +274,32 @@ permanent failure with the aspect hint; `4` / `17` (rate limit) → retryable; `
 - 2,200 characters, 30 hashtags, links are not clickable (the composer already says so).
 - Shopping tags and filters are not available through the API.
 
-## 8. Kinsopa env
-
-```
-INSTAGRAM_APP_ID=…      # Instagram App ID  (App Dashboard → Instagram → API setup with Instagram login)
-INSTAGRAM_APP_SECRET=…  # Instagram App Secret
-```
-
-These are the Instagram Login credentials, not the Facebook app's. Flip `live: true` in the
-capability config only after App Review.
-
 ## 9. Adapter checklist
 
 - [ ] `validate()` — media required, JPEG, aspect, 2–20 carousel items, caption length
 - [ ] `publish()` — create container(s), persist `remote_container_id`, poll, publish
 - [ ] `getStatus()` — resume polling after a restart using the container id
 - [ ] `remote_url` from `permalink`
-- [ ] `refreshToken()` — `refreshInstagramToken` (see §5)
-- [ ] `revoke()` — `DELETE /me/permissions` with the Instagram user token
+- [ ] `refreshToken()` — `refreshInstagramToken` (see §6)
+- [ ] `revoke()` — remove our app from the client's business portfolio, or
+      `DELETE /<IG_ID>/subscribed_apps` and drop the token
 - [ ] daily limit check (100/24h, via `content_publishing_limit`)
-- [ ] Instagram data-deletion webhook (shared with Facebook)
+- [ ] Instagram data-deletion webhook on the Meta app's Instagram object
 
 ## 10. How to test
 
 1. Use a **Creator** account with no Facebook Page — that is the case this integration
-   exists for — plus a Business account, in Development mode with the account added to the
-   app's roles.
-2. Connect: the browser must land on instagram.com (never facebook.com), and the account
-   must appear with its `@username` and an expiry 60 days out.
-3. Disconnect, connect a **personal** account: it must fail with "No Instagram account was
-   found that Kinsopa can post to." and store nothing.
-4. Publish: single image, 3-image carousel, a Reel, and a post with a PNG (confirm it is
+   exists for — plus a Business account, both added as Instagram Testers in Development mode.
+2. Connect: the dialog must offer *Log in with Instagram*; after login pick the business
+   portfolio and the account. The account must appear with its `@username`.
+3. Connect a second time from the same client and share **two** accounts: both must be
+   stored, and one token must cover both.
+4. Cancel the dialog: the Connections page must say the connection was cancelled.
+5. Publish: single image, 3-image carousel, a Reel, and a post with a PNG (confirm it is
    converted to JPEG and the preview said so).
-5. Try a text-only post — the composer must block it before any API call.
-6. Try a 21-image carousel — blocked with the exact limit.
-7. Kill the API mid-poll and restart: `getStatus()` must finish the publish without
+6. Try a text-only post — the composer must block it before any API call.
+7. Try a 21-image carousel — blocked with the exact limit.
+8. Kill the API mid-poll and restart: `getStatus()` must finish the publish without
    double-posting.
-8. Call `refreshInstagramToken` on a stored account and confirm the expiry moves forward and
-   the account stays `connected`.
+9. Remove the app from the client's business portfolio, then publish: the variant must end
+   `needs_review` with a reconnect prompt, not a retry loop.

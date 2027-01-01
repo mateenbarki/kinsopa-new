@@ -18,7 +18,7 @@ does not exist in code yet — the tables and crypto helpers do.
 | `disconnectAccount` | `api/src/services/connections.ts` | Deletes the account; credentials cascade away |
 | Start route | `api/src/routes/connections.ts` | `POST /v1/workspaces/:workspaceId/connections/:platform/start` → `{ authorizeUrl }` |
 | Callback route | `api/src/routes/oauth.ts` | `GET /v1/oauth/:platform/callback?code&state` |
-| Connect flow | `api/src/services/oauth.ts` | State row, authorize URL, code exchange, Page/Instagram lookup, encrypted storage |
+| Connect flow | `api/src/services/oauth.ts` | State row, authorize URL, code exchange, Page / Instagram account lookup, encrypted storage |
 
 The start route answers with the authorize URL instead of redirecting, because the browser
 cannot attach the session token to a top-level navigation: the web app calls it, then sends
@@ -40,15 +40,16 @@ values (short-lived + refresh token, page token + user token) still fits one row
   "refreshExpiresAt": null,      // when the provider expires the refresh token too
   "tokenType": "bearer",
   "scope": "pages_manage_posts pages_show_list",
-  // provider-specific ids the adapter needs: pageId for a Page,
-  // igUserId + loginType: "instagram" for Instagram Login
+  // provider-specific ids the adapter needs: pageId for a Page; igUserId,
+  // loginType: "instagram-unified", configId and clientBusinessId for Instagram
   "extra": { "pageId": "123" }
 }
 ```
 
-Facebook Page tokens never expire (`expiresAt: null`). Instagram Login tokens last 60 days
-and are refreshable, so their bundle carries a real `expiresAt` and the account row mirrors
-it in `token_expires_at`.
+Facebook Page tokens never expire (`expiresAt: null`). Instagram (Unified Login) tokens are
+Business Integration System User access tokens: they never expire unless the App Dashboard
+configuration sets an expiry, so `expiresAt` is usually null and the account row mirrors it in
+`token_expires_at`.
 
 Rules:
 
@@ -125,12 +126,13 @@ async function accessTokenFor(accountId: string): Promise<string>
 Providers with a fixed lifetime and no refresh token (LinkedIn member tokens: 60 days) get
 `status = 'expiring'` when under 7 days remain, and the UI prompts a reconnect.
 
-Instagram is the live provider with a refreshable token: `refreshInstagramToken(accountId)`
-in `api/src/services/oauth.ts` calls `graph.instagram.com/refresh_access_token` with
-`grant_type=ig_refresh_token` and stores the new 60-day token. Meta only refreshes tokens at
-least 24 hours old that have not expired, so refresh monthly or shortly before publishing.
-It returns `null` — and marks the account `reconnect_needed` on a provider refusal — for
-accounts connected the old way (a Facebook Page token, no `loginType` in `extra`).
+Instagram is the live provider whose token can be re-issued: `refreshInstagramToken(accountId)`
+in `api/src/services/oauth.ts` posts to
+`graph.facebook.com/v27.0/<client_business_id>/system_user_access_tokens` with the app access
+token and `fetch_only=true`, then stores the returned Business Integration System User token.
+It returns `{ expiresAt }` (null when the new token does not expire) or `null` — marking the
+account `reconnect_needed` — when the client removed our app from their business portfolio or
+the stored row predates Unified Login (a Page token, or the retired Instagram Login token).
 
 ## 6. Disconnect
 
