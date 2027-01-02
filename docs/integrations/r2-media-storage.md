@@ -21,8 +21,8 @@ media/workspaces/<workspaceId>/assets/<assetId>/original          the user's upl
 tmp/workspaces/<workspaceId>/jobs/<jobId>/<assetId>/<shape>.<ext>  a platform render
 ```
 
-`media/` holds the user's own files and follows the asset retention sweep (30 days,
-unreferenced only). `tmp/` holds publishing copies and is covered by the lifecycle rule below.
+`media/` holds uploaded files and is emptied by the application as soon as no post needs them
+(see [media-relay.md](./media-relay.md#5-cleanup)). `tmp/` holds publishing copies and is covered by the lifecycle rule below.
 
 ## 2. Lifecycle rule (required)
 
@@ -36,8 +36,8 @@ creation:
 - Action: Delete objects after **1 day**.
 
 Keep `R2_TEMP_RETENTION_HOURS=24` in step with it: the API treats that age as the hard cutoff
-and stops protecting an object at it. Do **not** put a lifecycle rule on `media/` — those are
-the user's files.
+and stops protecting an object at it. Do **not** put a lifecycle rule on `media/`: a scheduled post
+may need its file weeks from now.
 
 The rule is the safety net for everything the application cannot finish on its own: a crashed
 worker between upload and bookkeeping, an orphaned object from a deploy, a publish nobody ever
@@ -65,6 +65,9 @@ That yields the access key id and secret. The account id is on the R2 overview p
 | `MEDIA_SIGNED_URL_TTL_SECONDS` | no | presigned link lifetime, default `21600` (6 h) |
 | `R2_TEMP_RETENTION_HOURS` | no | default `24`; must match the lifecycle rule |
 | `R2_DELETE_MAX_ATTEMPTS` | no | default `8` |
+| `MEDIA_RETENTION_HOURS` | no | default `720`: an upload no post ever used |
+| `MEDIA_FAILED_RETENTION_HOURS` | no | default `168`: files of a failed post, kept for a retry |
+| `SERVER_RENDER_MAX_MB`, `SERVER_RENDER_MAX_SECONDS`, `SERVER_RENDER_MAX_EDGE` | no | limits of the server-side video conversion, default `250`, `600`, `1920` |
 | `ADMIN_USER_IDS` | no | Clerk user ids allowed to run the administrator check; empty means nobody |
 | `MEDIA_TMP_DIR` | no | scratch space only (the copy ffprobe reads, ffmpeg output), default `/tmp/kinsopa-media` |
 
@@ -102,7 +105,7 @@ writable data volume fails outright (`EACCES: permission denied, mkdir '/data'`)
   The upload id and the part ETags live on the `media_assets` row, so a retried part or a
   restarted API resumes the same upload. An abandoned session is aborted
   (`AbortMultipartUpload`) by the sweep, so its parts do not linger.
-- **Renders**: one `PutObject` per object, streamed from scratch space with `ContentLength` and
+- **Renders** (only for a file the browser could not convert): one `PutObject` per object, streamed from scratch space with `ContentLength` and
   `Cache-Control: private, no-store`. A row says `ready` only once its object exists.
 - **Download by a provider**: a presigned `GetObject` URL, generated locally (no API call, no
   Class A operation), valid for the whole download window.
@@ -197,6 +200,6 @@ Northflank console and the Cloudflare dashboard, by hand.
    start, which applies `api/drizzle/0003_*.sql` and `0004_*.sql`), then check
    `GET https://api.kinsopa.com/healthz`: `media.backend` must read `r2`.
 4. Publish one image post and confirm in the Cloudflare dashboard that the object appears under
-   `tmp/…` and disappears once the destination is done.
+   `media/…` and disappears once the last destination is done.
 5. Nothing else: no CORS rule (the bucket is never called from a browser), no public domain, no
    queue, no extra service.

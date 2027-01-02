@@ -90,6 +90,11 @@ const PERMANENT: ReadonlySet<R2ErrorCategory> = new Set([
   'bucket',
 ]);
 
+/** False for a failure that may not happen again: the caller should keep its work. */
+export function isPermanentR2Error(error: unknown): boolean {
+  return PERMANENT.has(classifyR2Error(error));
+}
+
 const protectedValues = new Set<string>();
 
 /** Registers credentials that must be removed from any text that is logged. */

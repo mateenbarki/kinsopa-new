@@ -3,11 +3,12 @@ import { z } from 'zod';
 import { eq } from 'drizzle-orm';
 import type { MeDTO } from '@kinsopa/shared';
 import { db } from '../db/client.js';
-import { users } from '../db/schema.js';
+import { users, workspaces as workspaceTable } from '../db/schema.js';
 import { badRequest, unavailable } from '../lib/errors.js';
 import { deleteClerkUser } from '../auth/clerk.js';
 import { countOwnedWorkspaces, getPlan } from '../services/limits.js';
 import { findSubscription, getEntitlement, toSubscriptionDTO } from '../services/subscriptions.js';
+import { queueWorkspaceObjects } from '../publish/media-lifecycle.js';
 import { revokeSubscription } from '../billing/polar.js';
 import { listWorkspacesForUser, toSummaries } from '../services/workspaces.js';
 import { recordAudit } from '../services/audit.js';
@@ -86,7 +87,17 @@ export const meRoutes: FastifyPluginAsync = async (app) => {
     });
 
     // Cascades to memberships, owned workspaces, posts, accounts and tokens.
-    await db.delete(users).where(eq(users.id, user.id));
+    await db.transaction(async (tx) => {
+      const owned = await tx
+        .select({ id: workspaceTable.id })
+        .from(workspaceTable)
+        .where(eq(workspaceTable.ownerUserId, user.id));
+      await queueWorkspaceObjects(
+        tx,
+        owned.map((workspace) => workspace.id),
+      );
+      await tx.delete(users).where(eq(users.id, user.id));
+    });
 
     return reply.code(204).send();
   });

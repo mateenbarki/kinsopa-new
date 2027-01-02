@@ -4,6 +4,7 @@ import {
   checkTarget,
   derivePostStatus,
   isPostTypeKey,
+  planMedia,
   type MediaFacts,
   type PlatformKey,
   type PostTypeKey,
@@ -18,12 +19,13 @@ import {
   publishJobs,
   socialAccounts,
 } from '../db/schema.js';
-import { badRequest, notFound } from '../lib/errors.js';
+import { ApiError, badRequest, notFound } from '../lib/errors.js';
 import { ReconnectNeededError, accessTokenFor, markReconnectNeeded } from '../services/tokens.js';
 import { scrub } from './adapters/http.js';
 import { adapterFor } from './adapters/index.js';
 import type { AdapterResult, PublishContext, PublishLogger } from './adapters/types.js';
 import { mediaFactsForAssets, prepareMedia } from './media.js';
+import { assetIdsOf, lockAssets, releaseVariantAssets } from './asset-retention.js';
 import { releaseJobObjects } from './media-lifecycle.js';
 
 /**
@@ -59,13 +61,18 @@ export const silentLogger: JobLogger = {
 };
 
 /**
- * Releases this destination's hold on its temporary media, which deletes the
- * object once no other destination still needs it. Bookkeeping must never fail a
- * publish: the sweep retries anything this misses.
+ * Lets go of this destination's media: its hold on temporary copies, and the
+ * uploaded files if no other destination or post still needs them. Bookkeeping must
+ * never fail a publish: the sweep retries anything this misses.
  */
-async function releaseMedia(jobId: string, log: JobLogger): Promise<void> {
+async function releaseMedia(
+  jobId: string,
+  log: JobLogger,
+  variantId?: string,
+): Promise<void> {
   try {
     await releaseJobObjects(jobId, log);
+    if (variantId) await releaseVariantAssets(variantId, log);
   } catch (error) {
     log.warn('media release failed', {
       jobId,
@@ -79,6 +86,12 @@ const DEFAULT_MAX_ATTEMPTS = 3;
 const BACKOFF_BASE_MS = 60_000;
 const BACKOFF_FACTOR = 5;
 const BACKOFF_CAP_MS = 30 * 60_000;
+/**
+ * A job still marked as running after this long belongs to a process that died. The
+ * longest real attempt — a conversion, a slow upload and the provider's own
+ * processing — stays well below it.
+ */
+const STALLED_JOB_MINUTES = 60;
 /** How long a processing variant is polled before a person has to look at it. */
 const PROCESSING_MAX_AGE_MS = 30 * 60_000;
 const POLL_DELAY_SECONDS = 20;
@@ -312,10 +325,13 @@ export async function saveTargets(input: SaveTargetsInput): Promise<void> {
   const originalOptions = {
     ...((original?.options as Record<string, unknown> | null) ?? {}),
     postType: input.postType,
+    // Publishing uploads every file, so nothing is left on the device only.
+    localMedia: [],
   };
 
   await db.transaction(async (tx) => {
     const now = new Date();
+    await lockAssets(tx, assetIds);
 
     await tx
       .update(posts)
@@ -463,7 +479,14 @@ export async function validateTargets(input: {
         missingFile = true;
         continue;
       }
-      media.push({ ...fact, fit: item.fit ?? fact.fit ?? null });
+      // Judged as what the platform will receive: a file that still has to be
+      // converted is checked by what comes out.
+      const plan = planMedia({
+        facts: { ...fact, fit: item.fit ?? fact.fit ?? null },
+        platform,
+        postType: input.postType,
+      });
+      media.push(plan.output);
     }
     if (missingFile) {
       issues.push({
@@ -728,6 +751,22 @@ async function updateJob(
     .where(eq(publishJobs.id, jobId));
 }
 
+/**
+ * The variant's options as the adapters read them. The composer keeps TikTok's
+ * settings in a group of their own, under TikTok's names.
+ */
+export function adapterOptions(variant: Pick<VariantRow, 'options'>): Record<string, unknown> {
+  const { tiktok, ...options } = (variant.options as Record<string, unknown> | null) ?? {};
+  if (!tiktok || typeof tiktok !== 'object') return options;
+  const settings = tiktok as Record<string, unknown>;
+  return {
+    ...options,
+    ...settings,
+    brandContent: settings.brandContentToggle ?? settings.brandContent,
+    brandOrganic: settings.brandOrganicToggle ?? settings.brandOrganic,
+  };
+}
+
 function adapterLogger(log: JobLogger, context: Record<string, unknown>): PublishLogger {
   return {
     info: (message, extra) => log.info(message, { ...context, ...extra }),
@@ -748,12 +787,12 @@ async function processJob(job: ClaimedJob, log: JobLogger): Promise<void> {
   const variant = variantRows[0];
   if (!variant) {
     await updateJob(job.id, { status: 'cancelled', nextRunAt: null });
-    await releaseMedia(job.id, log);
+    await releaseMedia(job.id, log, job.variant_id);
     return;
   }
   if (variant.status === 'published') {
     await updateJob(job.id, { status: 'succeeded', nextRunAt: null });
-    await releaseMedia(job.id, log);
+    await releaseMedia(job.id, log, job.variant_id);
     return;
   }
 
@@ -775,7 +814,7 @@ async function processJob(job: ClaimedJob, log: JobLogger): Promise<void> {
       lastErrorCode: 'account_missing',
       lastErrorMessage: 'This account is no longer connected.',
     });
-    await releaseMedia(job.id, log);
+    await releaseMedia(job.id, log, job.variant_id);
     return;
   }
 
@@ -796,7 +835,7 @@ async function processJob(job: ClaimedJob, log: JobLogger): Promise<void> {
       lastErrorMessage: message,
     });
     await finishAttempt({ attemptId, outcome: 'failed', errorCode: 'platform_unavailable', errorMessage: message });
-    await releaseMedia(job.id, log);
+    await releaseMedia(job.id, log, job.variant_id);
     return;
   }
 
@@ -804,6 +843,8 @@ async function processJob(job: ClaimedJob, log: JobLogger): Promise<void> {
   let result: AdapterResult;
   let providerRef: string | null = null;
   let mediaCleanup: (() => Promise<void>) | null = null;
+  /** Until this is true the provider has heard nothing, so trying again is safe. */
+  let handedOver = false;
 
   try {
     await updateVariant(job.variant_id, { status: 'publishing' });
@@ -835,10 +876,12 @@ async function processJob(job: ClaimedJob, log: JobLogger): Promise<void> {
       caption: composeCaption(variant.body, variant.hashtags),
       hashtags: variant.hashtags,
       media,
-      options: (variant.options as Record<string, unknown> | null) ?? {},
+      options: adapterOptions(variant),
+      lastErrorCode: variant.errorCode,
       log: adapterLogger(log, context),
     };
 
+    handedOver = true;
     result = await adapter.publish(ctx);
     providerRef = result.providerRef ?? result.containerId ?? null;
   } catch (error) {
@@ -860,7 +903,7 @@ async function processJob(job: ClaimedJob, log: JobLogger): Promise<void> {
         errorCode: 'reconnect_needed',
         errorMessage: error.message,
       });
-      await releaseMedia(job.id, log);
+      await releaseMedia(job.id, log, job.variant_id);
       return;
     }
 
@@ -868,25 +911,14 @@ async function processJob(job: ClaimedJob, log: JobLogger): Promise<void> {
       error instanceof Error ? error.message : 'Something went wrong while publishing.',
     );
     log.error('publish failed', { ...context, message });
-    await updateVariant(job.variant_id, {
-      status: 'failed',
-      errorCode: 'internal_error',
+    const refused = error instanceof ApiError && error.statusCode < 500;
+    result = {
+      state: 'failed',
+      errorCode: error instanceof ApiError ? error.code : 'internal_error',
       errorMessage: message,
-    });
-    await updateJob(job.id, {
-      status: 'failed',
-      nextRunAt: null,
-      lastErrorCode: 'internal_error',
-      lastErrorMessage: message,
-    });
-    await finishAttempt({
-      attemptId,
-      outcome: 'failed',
-      errorCode: 'internal_error',
-      errorMessage: message,
-    });
-    await releaseMedia(job.id, log);
-    return;
+      // Storage that did not answer before anything was sent is worth another try.
+      retryable: !handedOver && !refused,
+    };
   } finally {
     // The local copies made for byte uploads live only for this attempt.
     if (mediaCleanup) await mediaCleanup().catch(() => undefined);
@@ -911,7 +943,7 @@ async function processJob(job: ClaimedJob, log: JobLogger): Promise<void> {
     });
     await finishAttempt({ attemptId, outcome: 'succeeded', providerRef });
     // The provider has the post: nothing needs the temporary media any more.
-    await releaseMedia(job.id, log);
+    await releaseMedia(job.id, log, job.variant_id);
     log.info('published', { ...context, providerRef });
     return;
   }
@@ -974,7 +1006,7 @@ async function processJob(job: ClaimedJob, log: JobLogger): Promise<void> {
     lastErrorMessage: errorMessage,
   });
   await finishAttempt({ attemptId, outcome: 'failed', errorCode, errorMessage, providerRef });
-  await releaseMedia(job.id, log);
+  await releaseMedia(job.id, log, job.variant_id);
   log.warn('publish failed', { ...context, errorCode });
 }
 
@@ -1027,6 +1059,38 @@ export async function runDueJobs(limit: number, log: JobLogger = silentLogger): 
   }
 
   return jobs.length;
+}
+
+/**
+ * Hands jobs whose process died in the middle of them to a person. What the provider
+ * received before the crash is unknown, so they are never retried automatically —
+ * but without this they would read "Publishing" and keep their files forever.
+ */
+export async function reviewStalledJobs(log: JobLogger = silentLogger): Promise<number> {
+  const message =
+    'Kinsopa was interrupted while publishing this. Check the account before publishing it again.';
+  const stalled = rowsOf<{ id: string; variant_id: string; post_id: string }>(
+    await db.execute(sql`
+      update publish_jobs j
+         set status = 'needs_review', next_run_at = null, updated_at = now(),
+             last_error_code = 'interrupted', last_error_message = ${message}
+        from post_variants v
+       where v.id = j.variant_id
+         and j.status = 'running' and v.status <> 'processing'
+         and j.updated_at < now() - make_interval(mins => ${STALLED_JOB_MINUTES})
+      returning j.id, j.variant_id, j.post_id
+    `),
+  );
+  for (const job of stalled) {
+    await updateVariant(job.variant_id, {
+      status: 'needs_review',
+      errorCode: 'interrupted',
+      errorMessage: message,
+    });
+    await refreshPostStatus(job.post_id);
+    log.warn('stalled job needs review', { jobId: job.id, variantId: job.variant_id });
+  }
+  return stalled.length;
 }
 
 /**
@@ -1126,6 +1190,7 @@ async function pollJob(job: ClaimedJob, log: JobLogger): Promise<void> {
       errorMessage: 'This account is no longer connected.',
     });
     await updateJob(job.id, { status: 'failed', nextRunAt: null });
+    await releaseMedia(job.id, log, job.variant_id);
     return;
   }
 
@@ -1161,7 +1226,8 @@ async function pollJob(job: ClaimedJob, log: JobLogger): Promise<void> {
       hashtags: variant.hashtags,
       // Checking a status never needs the file itself.
       media: [],
-      options: (variant.options as Record<string, unknown> | null) ?? {},
+      options: adapterOptions(variant),
+      lastErrorCode: variant.errorCode,
       log: adapterLogger(log, context),
     };
     result = await adapter.checkStatus(ctx, containerId);
@@ -1202,16 +1268,22 @@ async function pollJob(job: ClaimedJob, log: JobLogger): Promise<void> {
       outcome: 'succeeded',
       providerRef: result.providerRef ?? containerId,
     });
-    await releaseMedia(job.id, log);
+    await releaseMedia(job.id, log, job.variant_id);
     log.info('published after polling', context);
     return;
   }
 
   if (result.state === 'processing') {
-    await updateVariant(job.variant_id, {
-      errorCode: result.errorCode ?? null,
-      errorMessage: result.errorMessage ?? null,
-    });
+    // Without touching `updatedAt`: it is when the wait began, and the deadline above
+    // is measured from it.
+    await db
+      .update(postVariants)
+      .set({
+        errorCode: result.errorCode ?? null,
+        errorMessage: result.errorMessage ?? null,
+        updatedAt: variant.updatedAt,
+      })
+      .where(eq(postVariants.id, job.variant_id));
     await finishAttempt({
       attemptId,
       outcome: 'unknown',
@@ -1240,7 +1312,7 @@ async function pollJob(job: ClaimedJob, log: JobLogger): Promise<void> {
     errorMessage: result.errorMessage ?? null,
     providerRef: containerId,
   });
-  await releaseMedia(job.id, log);
+  await releaseMedia(job.id, log, job.variant_id);
 }
 
 // ---------------------------------------------------------------------------
@@ -1270,6 +1342,10 @@ export async function retryTargets(input: {
   await db.transaction(async (tx) => {
     const now = new Date();
     const nonce = String(now.getTime());
+    await lockAssets(
+      tx,
+      variants.flatMap((variant) => assetIdsOf(variant.media)),
+    );
 
     for (const variant of variants) {
       const jobs = await tx

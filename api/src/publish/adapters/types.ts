@@ -5,13 +5,13 @@ import type { TokenBundle } from '../../services/tokens.js';
  * The contract every platform adapter implements.
  *
  * An adapter never decides *whether* a post may go to a platform — the shared
- * rules (`checkTarget`) and the engine did that before queueing. It takes the
- * already-processed media the engine rendered for this platform and post type,
+ * rules (`checkTarget`) and the engine did that before queueing. It takes the media
+ * the engine prepared for this platform and post type,
  * publishes exactly that (never cropping, trimming or transcoding on its own)
  * and reports what the provider said.
  */
 
-/** One file, already rendered for this platform and post type. */
+/** One file that meets this platform's requirements for the post type. */
 export interface PreparedMedia {
   kind: 'image' | 'video';
   /**
@@ -49,6 +49,11 @@ export interface PublishContext {
   media: PreparedMedia[];
   /** The variant's own options: privacy level, cover, page id, … */
   options: Record<string, unknown>;
+  /**
+   * The code the last attempt or status check left behind. It tells `checkStatus`
+   * how far the publish had got.
+   */
+  lastErrorCode?: string | null;
   log: PublishLogger;
 }
 

@@ -140,7 +140,9 @@ function resolvePrivacy(ctx: PublishContext, creator: CreatorInfo): string | Ada
 function chunkPlan(sizeBytes: number): { chunkSize: number; totalChunks: number } {
   if (sizeBytes <= MAX_CHUNK_BYTES) return { chunkSize: sizeBytes, totalChunks: 1 };
   const chunkSize = Math.min(MAX_CHUNK_BYTES, Math.max(MIN_CHUNK_BYTES, TARGET_CHUNK_BYTES));
-  return { chunkSize, totalChunks: Math.ceil(sizeBytes / chunkSize) };
+  // Rounded down: TikTok wants the remainder added to the last chunk, because on its
+  // own it could be smaller than the 5 MB minimum.
+  return { chunkSize, totalChunks: Math.floor(sizeBytes / chunkSize) };
 }
 
 /** Uploads the file in the chunks the init call declared. */
@@ -154,7 +156,8 @@ async function uploadVideo(
   try {
     let offset = 0;
     for (let index = 0; index < totalChunks; index += 1) {
-      const length = Math.min(chunkSize, media.sizeBytes - offset);
+      const last = index === totalChunks - 1;
+      const length = last ? media.sizeBytes - offset : chunkSize;
       const buffer = Buffer.alloc(length);
       await handle.read(buffer, 0, length, offset);
       const end = offset + length - 1;

@@ -17,6 +17,7 @@ import { CreatePostPage } from './pages/app/CreatePostPage';
 import { OnboardingPage } from './pages/OnboardingPage';
 import { InvitePage } from './pages/InvitePage';
 import { NotFoundPage } from './pages/NotFoundPage';
+import { PublishProvider } from './lib/publishing/PublishProvider';
 import { usePageMetadata } from './lib/seo';
 import { HomePage } from './pages/app/HomePage';
 import { PostsPage } from './pages/app/PostsPage';
@@ -63,7 +64,14 @@ export function App() {
         <Route path="billing/return" element={<BillingReturnPage />} />
         <Route path="onboarding" element={<OnboardingPage />} />
         <Route path="invite/:token" element={<InvitePage />} />
-        <Route path="app" element={<AppShell />}>
+        <Route
+          path="app"
+          element={
+            <PublishProvider>
+              <AppShell />
+            </PublishProvider>
+          }
+        >
           <Route index element={<Navigate to="home" replace />} />
           <Route path="home" element={<HomePage />} />
           <Route path="create" element={<CreatePostPage />} />

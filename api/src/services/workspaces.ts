@@ -4,6 +4,7 @@ import { db } from '../db/client.js';
 import { memberships, workspaces, type WorkspaceRow } from '../db/schema.js';
 import { forbidden, notFound } from '../lib/errors.js';
 import { randomToken } from '../lib/crypto.js';
+import { queueWorkspaceObjects } from '../publish/media-lifecycle.js';
 import { countOwnedWorkspaces, getPlan } from './limits.js';
 import { getEntitlement, requireSubscription } from './subscriptions.js';
 
@@ -147,7 +148,13 @@ export async function renameWorkspace(workspaceId: string, name: string): Promis
   return row;
 }
 
-/** Hard delete: cascades to memberships, posts, accounts and tokens. */
+/**
+ * Hard delete: cascades to memberships, posts, accounts and tokens. Stored files are
+ * queued for deletion first; the media sweep removes them.
+ */
 export async function deleteWorkspace(workspaceId: string): Promise<void> {
-  await db.delete(workspaces).where(eq(workspaces.id, workspaceId));
+  await db.transaction(async (tx) => {
+    await queueWorkspaceObjects(tx, [workspaceId]);
+    await tx.delete(workspaces).where(eq(workspaces.id, workspaceId));
+  });
 }

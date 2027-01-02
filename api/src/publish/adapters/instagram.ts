@@ -30,6 +30,12 @@ const POLL_INTERVAL_MS = 2_000;
 const MAX_POLLS = 60;
 const MAX_CAROUSEL_ITEMS = 20;
 
+/**
+ * Left behind while the container is not ready and `media_publish` has not been
+ * called. Only then may a later status check publish it.
+ */
+const AWAITING_CONTAINER = 'awaiting_container';
+
 const QUOTA_MESSAGE =
   'This Instagram account has used its publishing quota for the last 24 hours. Try again later.';
 const UNCONFIRMED_MESSAGE =
@@ -230,7 +236,7 @@ async function waitForContainer(
         return {
           state: 'processing',
           containerId,
-          errorCode: 'outcome_unknown',
+          errorCode: AWAITING_CONTAINER,
           errorMessage: 'Instagram is still preparing this media. Kinsopa will keep checking.',
         };
       }
@@ -253,7 +259,7 @@ async function waitForContainer(
   return {
     state: 'processing',
     containerId,
-    errorCode: 'processing_timeout',
+    errorCode: AWAITING_CONTAINER,
     errorMessage: 'Instagram is still preparing this media. Kinsopa will keep checking.',
   };
 }
@@ -283,15 +289,24 @@ async function publish(ctx: PublishContext): Promise<AdapterResult> {
   const notReady = await waitForContainer(ctx, created.containerId);
   if (notReady) return notReady;
 
+  return publishContainer(ctx, igId, created.containerId);
+}
+
+/** The second step: makes a finished container a live post. */
+async function publishContainer(
+  ctx: PublishContext,
+  igId: string,
+  containerId: string,
+): Promise<AdapterResult> {
   const published = await apiPost(ctx, `/${igId}/media_publish`, {
-    creation_id: created.containerId,
+    creation_id: containerId,
   });
 
   if (published.unknown) {
     // The post may exist. Keep the container id and let checkStatus resolve it.
     return {
       state: 'processing',
-      containerId: created.containerId,
+      containerId,
       errorCode: 'outcome_unknown',
       errorMessage: UNCONFIRMED_MESSAGE,
     };
@@ -300,12 +315,12 @@ async function publish(ctx: PublishContext): Promise<AdapterResult> {
   const mediaId = asString(dataObject(published.data).id);
   if (!published.ok || !mediaId) {
     const failed = fromProviderError(published, 'Instagram rejected this post.');
-    return { ...failed, containerId: created.containerId };
+    return { ...failed, containerId };
   }
 
   return {
     state: 'published',
-    containerId: created.containerId,
+    containerId,
     providerRef: mediaId,
     remoteUrl: await permalinkFor(ctx, mediaId),
   };
@@ -318,7 +333,7 @@ async function checkStatus(ctx: PublishContext, containerId: string): Promise<Ad
       return {
         state: 'processing',
         containerId,
-        errorCode: 'outcome_unknown',
+        errorCode: ctx.lastErrorCode === AWAITING_CONTAINER ? AWAITING_CONTAINER : 'outcome_unknown',
         errorMessage: 'Kinsopa could not reach Instagram to confirm this post yet.',
       };
     }
@@ -336,9 +351,19 @@ async function checkStatus(ctx: PublishContext, containerId: string): Promise<Ad
     );
   }
 
-  if (state.statusCode === 'FINISHED' || state.statusCode === 'PUBLISHED') {
-    // The container is ready but no publish call was confirmed: publishing it now
-    // could double-post if the first call did land, so a person decides.
+  // Instagram itself says the post is live: the call whose answer was lost worked.
+  if (state.statusCode === 'PUBLISHED') {
+    return { state: 'published', containerId, providerRef: containerId, remoteUrl: null };
+  }
+
+  const neverPublished = ctx.lastErrorCode === AWAITING_CONTAINER;
+  if (state.statusCode === 'FINISHED' && neverPublished) {
+    return publishContainer(ctx, ctx.account.externalId, containerId);
+  }
+
+  if (state.statusCode === 'FINISHED') {
+    // The container is ready but a publish call was made and not confirmed: another
+    // one could double-post if the first did land, so a person decides.
     return {
       state: 'processing',
       containerId,
@@ -351,7 +376,7 @@ async function checkStatus(ctx: PublishContext, containerId: string): Promise<Ad
   return {
     state: 'processing',
     containerId,
-    errorCode: 'processing',
+    errorCode: neverPublished ? AWAITING_CONTAINER : 'processing',
     errorMessage: 'Instagram is still preparing this media.',
   };
 }

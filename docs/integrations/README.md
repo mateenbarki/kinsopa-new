@@ -93,8 +93,8 @@ request-per-minute limits (creator info 20/min, post init 6/min, status 30/min),
 
 - Uploads go straight to the media store in parts (`UPLOAD_PART_MB`, default 8 MB) and are
   capped by `MAX_UPLOAD_MB` (default 250).
-- Every image is re-encoded to JPEG for the render the platform receives; video is
-  transcoded to H.264/AAC MP4 with a fast-start header.
+- A file a platform accepts is published unchanged. Otherwise the browser converts it before the
+  upload: [media-preparation.md](./media-preparation.md).
 - HEIC/HEIF is accepted only where the image tool `heif-convert` exists in the API image.
   Without it the upload fails with "HEIC images are not supported on this server yet —
   export it as JPEG." rather than a broken file.

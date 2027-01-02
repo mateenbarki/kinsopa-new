@@ -52,5 +52,8 @@ jobs:
       - name: API tests
         run: pnpm --filter @kinsopa/api test
 
+      - name: Web tests
+        run: pnpm --filter @kinsopa/web test
+
       - name: Build web
         run: pnpm --filter @kinsopa/web build

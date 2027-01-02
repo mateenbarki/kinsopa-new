@@ -42,6 +42,31 @@ export interface MediaRule {
   durationSec?: { min: number; max: number };
   /** True when the platform requires a JPEG re-encode. */
   requiresJpeg?: boolean;
+  /** Largest picture, whichever way it is turned, in pixels. */
+  maxPicture?: { short: number; long: number };
+  /** What the stream itself must be. Absent means the platform documents nothing. */
+  stream?: StreamRule;
+}
+
+/**
+ * Requirements on the contents of a video file. Only what a platform documents is
+ * listed: a field that is missing here is never a reason to convert a file.
+ */
+export interface StreamRule {
+  /** ffprobe's codec names. */
+  videoCodecs: string[];
+  audioCodecs?: string[];
+  maxAudioChannels?: number;
+  maxAudioSampleRate?: number;
+  fps?: { min: number; max: number };
+  /** Widest frame, in pixels, as displayed. */
+  maxWidth?: number;
+  /** Bounds that both sides must satisfy. */
+  side?: { min: number; max: number };
+  /** Average, in bits per second. */
+  maxBitrate?: number;
+  /** The MP4 index must come before the media data, in one piece. */
+  indexFirst?: boolean;
 }
 
 export interface PlatformCapabilities {
@@ -109,6 +134,7 @@ export interface PlatformCapabilities {
     durationSec: { min: number; max: number };
     minWidth: number;
     minHeight: number;
+    fps?: { min: number; max: number };
   } | null;
   /** True when a post may carry more than one image as a carousel. */
   carousel: boolean;
@@ -139,6 +165,41 @@ export const PLATFORM_DISPLAY_ORDER: readonly PlatformKey[] = [
 
 const MB = 1024 * 1024;
 const GB = 1024 * MB;
+
+/**
+ * Videos the pipeline can turn into an MP4 when a platform does not take the file
+ * as it is.
+ */
+const CONVERTIBLE_VIDEO = ['video/mp4', 'video/quicktime', 'video/webm', 'video/x-matroska'];
+
+/**
+ * Instagram's "Reel Specifications" and "Story Video Specifications" (IG User
+ * Media reference), which are the same apart from length and size. Its "no edit
+ * lists" line is left out: nearly every phone and editor writes one.
+ */
+const INSTAGRAM_STREAM: StreamRule = {
+  videoCodecs: ['h264', 'hevc'],
+  audioCodecs: ['aac'],
+  maxAudioChannels: 2,
+  maxAudioSampleRate: 48_000,
+  fps: { min: 23, max: 60 },
+  maxWidth: 1920,
+  maxBitrate: 25_000_000,
+  indexFirst: true,
+};
+
+/** Facebook's Reels Publishing API, "Video Specifications". */
+const FACEBOOK_STREAM: StreamRule = {
+  videoCodecs: ['h264', 'hevc', 'vp9', 'av1'],
+  audioCodecs: ['aac'],
+};
+
+/** TikTok's "Content Posting API Media Requirements". It names no audio codec. */
+const TIKTOK_STREAM: StreamRule = {
+  videoCodecs: ['h264', 'hevc', 'vp8', 'vp9'],
+  fps: { min: 23, max: 60 },
+  side: { min: 360, max: 4096 },
+};
 
 export const PLATFORM_CAPABILITIES: Record<PlatformKey, PlatformCapabilities> = {
   facebook: {
@@ -173,8 +234,8 @@ export const PLATFORM_CAPABILITIES: Record<PlatformKey, PlatformCapabilities> = 
       images: {
         min: 1,
         max: 10,
-        // Facebook Pages take JPEG and PNG; WebP is not a Page photo format, so it
-        // is converted to JPEG like every other render (see renderProfileFor).
+        // Facebook Pages take JPEG and PNG as they are. WebP is not a Page photo
+        // format, so it is converted to JPEG (see planMedia).
         mimeTypes: ['image/jpeg', 'image/png'],
         accepts: ['image/jpeg', 'image/png', 'image/webp', 'image/heic', 'image/heif'],
         maxBytesPerFile: 10 * MB,
@@ -183,6 +244,8 @@ export const PLATFORM_CAPABILITIES: Record<PlatformKey, PlatformCapabilities> = 
         min: 1,
         max: 1,
         mimeTypes: ['video/mp4', 'video/quicktime'],
+        accepts: CONVERTIBLE_VIDEO,
+        stream: FACEBOOK_STREAM,
         maxBytesPerFile: 4 * GB,
         durationSec: { min: 1, max: 14400 },
       },
@@ -201,11 +264,18 @@ export const PLATFORM_CAPABILITIES: Record<PlatformKey, PlatformCapabilities> = 
         min: 1,
         max: 1,
         mimeTypes: ['video/mp4', 'video/quicktime'],
+        accepts: CONVERTIBLE_VIDEO,
+        stream: FACEBOOK_STREAM,
         maxBytesPerFile: 4 * GB,
         durationSec: { min: 3, max: 60 },
       },
     },
-    reel: { durationSec: { min: 3, max: 90 }, minWidth: 540, minHeight: 960 },
+    reel: {
+      durationSec: { min: 3, max: 90 },
+      minWidth: 540,
+      minHeight: 960,
+      fps: { min: 24, max: 60 },
+    },
     carousel: true,
     limits: {
       postsPer24h: null,
@@ -256,13 +326,15 @@ export const PLATFORM_CAPABILITIES: Record<PlatformKey, PlatformCapabilities> = 
         min: 1,
         max: 1,
         mimeTypes: ['video/mp4', 'video/quicktime'],
+        accepts: CONVERTIBLE_VIDEO,
+        stream: INSTAGRAM_STREAM,
         // Reels accept up to 300 MB (story video is still capped at 100 MB below).
         maxBytesPerFile: 300 * MB,
         durationSec: { min: 3, max: 900 },
-        aspect: { min: 0.01, max: 1.91 },
+        aspect: { min: 0.01, max: 10 },
       },
       notes: [
-        'Instagram requires JPEG images — PNG and WebP are converted before upload.',
+        'Instagram requires JPEG images — PNG and WebP are converted before they are sent.',
         'Every Instagram post needs at least one image or video.',
       ],
     },
@@ -280,9 +352,11 @@ export const PLATFORM_CAPABILITIES: Record<PlatformKey, PlatformCapabilities> = 
         min: 1,
         max: 1,
         mimeTypes: ['video/mp4', 'video/quicktime'],
+        accepts: CONVERTIBLE_VIDEO,
+        stream: INSTAGRAM_STREAM,
         maxBytesPerFile: 100 * MB,
         durationSec: { min: 3, max: 60 },
-        aspect: { min: 0.01, max: 1.91 },
+        aspect: { min: 0.1, max: 10 },
       },
     },
     reel: null,
@@ -458,11 +532,15 @@ export const PLATFORM_CAPABILITIES: Record<PlatformKey, PlatformCapabilities> = 
         mimeTypes: ['image/jpeg', 'image/webp'],
         accepts: ['image/jpeg', 'image/png', 'image/webp', 'image/heic', 'image/heif'],
         maxBytesPerFile: 20 * MB,
+        // "Picture size <= 1080p": a 1080×1920 frame, whichever way it is turned.
+        maxPicture: { short: 1080, long: 1920 },
       },
       video: {
         min: 1,
         max: 1,
         mimeTypes: ['video/mp4', 'video/quicktime', 'video/webm'],
+        accepts: CONVERTIBLE_VIDEO,
+        stream: TIKTOK_STREAM,
         maxBytesPerFile: 4 * GB,
         // The documented ceiling. The binding limit is per creator
         // (`max_video_post_duration_sec`, often 180 s); the adapter checks it.

@@ -1,5 +1,6 @@
 import { and, desc, eq, ilike, inArray, isNull, lt, or, sql, type SQL } from 'drizzle-orm';
 import type {
+  LocalMediaNote,
   MediaItem,
   PostDTO,
   PostMediaDTO,
@@ -11,6 +12,7 @@ import { db } from '../db/client.js';
 import { mediaAssets, postVariants, posts, publishJobs, socialAccounts } from '../db/schema.js';
 import { badRequest, notFound } from '../lib/errors.js';
 import { mediaPublicUrl } from '../media/sign.js';
+import { assetIdsOf, lockAssets, releaseAssets } from '../publish/asset-retention.js';
 
 const PUBLISHED_STATUSES = ['published', 'partially_published'] as const;
 const FAILED_STATUSES = ['failed', 'needs_review'] as const;
@@ -85,6 +87,12 @@ function postTypeOfRow(row: typeof posts.$inferSelect, variants: (typeof postVar
   return value === 'image' || value === 'video' || value === 'story' ? value : 'text';
 }
 
+function localMediaOfRow(variants: (typeof postVariants.$inferSelect)[]): LocalMediaNote[] {
+  const original = variants.find((variant) => variant.isOriginal);
+  const notes = (original?.options as Record<string, unknown> | undefined)?.localMedia;
+  return Array.isArray(notes) ? (notes as LocalMediaNote[]) : [];
+}
+
 function toPostDTO(
   row: typeof posts.$inferSelect,
   variants: (typeof postVariants.$inferSelect)[],
@@ -104,6 +112,7 @@ function toPostDTO(
     scheduledAt: row.scheduledAt?.toISOString() ?? null,
     timeZone: row.timeZone,
     variants: variants.map((variant) => toVariantDTO(variant, accounts, attempts)),
+    localMedia: localMediaOfRow(variants),
   };
 }
 
@@ -152,7 +161,7 @@ async function loadAttemptCounts(
 }
 
 export interface ListPostsFilters {
-  status: 'all' | 'draft' | 'scheduled' | 'published' | 'failed';
+  status: 'all' | 'draft' | 'scheduled' | 'published' | 'failed' | 'active';
   platform?: string;
   q?: string;
   limit: number;
@@ -169,6 +178,20 @@ export async function listPosts(workspaceId: string, filters: ListPostsFilters) 
   if (filters.status === 'scheduled') {
     conditions.push(inArray(posts.status, [...IN_FLIGHT_STATUSES]));
     conditions.push(sql`${posts.scheduledAt} is not null`);
+  }
+  if (filters.status === 'active') {
+    // Asked of the destinations: a post with one of them live reads as partially
+    // published while the others are still on their way.
+    conditions.push(sql`(${posts.scheduledAt} is null or ${posts.scheduledAt} <= now())`);
+    conditions.push(
+      inArray(
+        posts.id,
+        db
+          .select({ id: postVariants.postId })
+          .from(postVariants)
+          .where(inArray(postVariants.status, [...IN_FLIGHT_STATUSES])),
+      ),
+    );
   }
   if (filters.status === 'published') {
     conditions.push(inArray(posts.status, [...PUBLISHED_STATUSES]));
@@ -340,8 +363,13 @@ async function saveTargets(
     body: string;
     hashtags: string[];
     targets: PublishTargetInput[];
+    localMedia?: LocalMediaNote[];
   },
 ): Promise<void> {
+  await lockAssets(
+    tx,
+    input.targets.flatMap((target) => target.media.map((item) => item.assetId)),
+  );
   const media = await resolveMediaItems(input.workspaceId, input.targets);
   const existing = await tx
     .select()
@@ -402,7 +430,10 @@ async function saveTargets(
     .set({
       body: input.body,
       hashtags: input.hashtags,
-      options: sql`coalesce(${postVariants.options}, '{}'::jsonb) || ${JSON.stringify({ postType: input.postType })}::jsonb`,
+      options: sql`coalesce(${postVariants.options}, '{}'::jsonb) || ${JSON.stringify({
+        postType: input.postType,
+        ...(input.localMedia ? { localMedia: input.localMedia } : {}),
+      })}::jsonb`,
       updatedAt: new Date(),
     })
     .where(and(eq(postVariants.postId, input.postId), eq(postVariants.isOriginal, true)));
@@ -416,6 +447,7 @@ export async function createPost(input: {
   socialAccountIds: string[];
   postType?: PostType;
   targets?: PublishTargetInput[];
+  localMedia?: LocalMediaNote[];
   scheduledAt?: Date | null;
   timeZone?: string | null;
 }): Promise<PostDTO> {
@@ -457,7 +489,7 @@ export async function createPost(input: {
       body: input.body,
       hashtags: input.hashtags,
       media: [],
-      options: { postType },
+      options: { postType, localMedia: input.localMedia ?? [] },
     });
 
     if (targets.length > 0) {
@@ -485,6 +517,7 @@ export async function updatePost(input: {
   socialAccountIds?: string[];
   postType?: PostType;
   targets?: PublishTargetInput[];
+  localMedia?: LocalMediaNote[];
   scheduledAt?: Date | null;
   timeZone?: string | null;
 }): Promise<PostDTO> {
@@ -526,6 +559,7 @@ export async function updatePost(input: {
         body,
         hashtags,
         targets: input.targets,
+        ...(input.localMedia ? { localMedia: input.localMedia } : {}),
       });
       return;
     }
@@ -590,20 +624,47 @@ export async function updatePost(input: {
 }
 
 export async function deletePost(workspaceId: string, postId: string): Promise<void> {
+  const variants = await db
+    .select({ media: postVariants.media })
+    .from(postVariants)
+    .where(eq(postVariants.postId, postId));
   const deleted = await db
     .delete(posts)
     .where(and(eq(posts.id, postId), eq(posts.workspaceId, workspaceId)))
     .returning({ id: posts.id });
   if (deleted.length === 0) throw notFound('Post not found.');
+
+  // Its files go with it, unless another post uses them. The post is gone either
+  // way: a bucket that does not answer is the sweep's problem, not the user's.
+  await releaseAssets(variants.flatMap((variant) => assetIdsOf(variant.media))).catch((error) => {
+    console.error('[posts] media release failed', {
+      postId,
+      message: error instanceof Error ? error.message : 'unknown error',
+    });
+  });
 }
 
-/** "Use again": a new draft with the same text and the same files. */
+/**
+ * "Use again": a new draft with the same text, and the same files while they are
+ * still stored. Files are removed once a post is out, so usually they are not.
+ */
 export async function duplicatePost(input: {
   workspaceId: string;
   postId: string;
   authorUserId: string;
 }): Promise<PostDTO> {
   const source = await getPost(input.workspaceId, input.postId);
+  const assetIds = source.variants.flatMap((variant) => assetIdsOf(variant.media));
+  const stored = new Set(
+    assetIds.length === 0
+      ? []
+      : (
+          await db
+            .select({ id: mediaAssets.id })
+            .from(mediaAssets)
+            .where(and(inArray(mediaAssets.id, assetIds), eq(mediaAssets.status, 'ready')))
+        ).map((row) => row.id),
+  );
   return createPost({
     workspaceId: input.workspaceId,
     authorUserId: input.authorUserId,
@@ -618,7 +679,7 @@ export async function duplicatePost(input: {
         body: variant.body,
         hashtags: variant.hashtags,
         media: variant.media
-          .filter((item) => item.assetId)
+          .filter((item) => item.assetId && stored.has(item.assetId))
           .map((item) => ({ assetId: item.assetId as string, fit: item.fit ?? null })),
         options: variant.options,
       })),

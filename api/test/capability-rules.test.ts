@@ -5,7 +5,6 @@ import {
   checkTarget,
   mediaRuleFor,
   platformsForPostType,
-  renderProfileFor,
   supportsPostType,
   type MediaFacts,
 } from '@kinsopa/shared';
@@ -223,23 +222,5 @@ describe('checkTarget', () => {
   it('plans for the documented daily quotas', () => {
     expect(PLATFORM_CAPABILITIES.instagram.limits.postsPer24h).toBe(50);
     expect(PLATFORM_CAPABILITIES.tiktok.limits.postsPer24h).toBe(15);
-  });
-});
-
-describe('renderProfileFor', () => {
-  it('renders JPEG for images and H.264 MP4 for video', () => {
-    expect(renderProfileFor('instagram', 'image', 'image', null).mime).toBe('image/jpeg');
-    expect(renderProfileFor('instagram', 'video', 'video', null).mime).toBe('video/mp4');
-  });
-
-  it('targets 9:16 and a taller bound for stories', () => {
-    const story = renderProfileFor('instagram', 'story', 'image', null);
-    expect(story.targetRatio).toBeCloseTo(9 / 16);
-    expect(story.maxEdge).toBe(1920);
-  });
-
-  it('only fixes a ratio when the user chose a fit', () => {
-    expect(renderProfileFor('instagram', 'image', 'image', null).targetRatio).toBeNull();
-    expect(renderProfileFor('instagram', 'image', 'image', 'crop').padToRatio).toBe(true);
   });
 });

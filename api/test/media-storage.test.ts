@@ -8,8 +8,9 @@
  * - the lifecycle bookkeeping — one object shared by several destinations, kept
  *   until the last of them is done, deleted on expiry, retried when the bucket
  *   refuses a delete;
- * - the render pipeline — the same shape is uploaded once and reused, a
- *   different shape gets its own object, and another workspace's asset is a 404.
+ * - preparing a file for a platform — a compatible upload is published as it is, a
+ *   conversion is made once and reused, a different one gets its own object, and
+ *   another workspace's asset is a 404.
  */
 import { execFile } from 'node:child_process';
 import { mkdtemp, readFile, rm, stat } from 'node:fs/promises';
@@ -74,6 +75,8 @@ const state = {
   variantId: '',
   assetId: '',
   otherAssetId: '',
+  /** A WebP: neither Facebook nor Instagram takes it as it is. */
+  webpAssetId: '',
   dir: '',
   imagePath: '',
   imageSize: 0,
@@ -132,7 +135,10 @@ async function insertAsset(input: {
   assetId: string;
   width: number;
   height: number;
+  file?: string;
+  mime?: string;
 }): Promise<string> {
+  const file = input.file ?? state.imagePath;
   const key = originalObjectKey(input.workspaceId, input.assetId);
   await db.insert(mediaAssets).values({
     id: input.assetId,
@@ -140,14 +146,14 @@ async function insertAsset(input: {
     userId: state.userId,
     kind: 'image',
     fileName: 'photo.jpg',
-    mime: 'image/jpeg',
-    sizeBytes: state.imageSize,
+    mime: input.mime ?? 'image/jpeg',
+    sizeBytes: (await stat(file)).size,
     storageKey: key,
     width: input.width,
     height: input.height,
     status: 'ready',
   });
-  store.objects.set(key, await readFile(state.imagePath));
+  store.objects.set(key, await readFile(file));
   return key;
 }
 
@@ -232,6 +238,18 @@ beforeAll(async () => {
     height: 1500,
   });
 
+  const webp = path.join(state.dir, 'photo.webp');
+  await run('ffmpeg', ['-y', '-i', path.join(state.dir, 'photo.png'), webp]);
+  state.webpAssetId = randomUUID();
+  await insertAsset({
+    workspaceId: state.workspaceId,
+    assetId: state.webpAssetId,
+    width: 1200,
+    height: 1500,
+    file: webp,
+    mime: 'image/webp',
+  });
+
   setMediaStore(store);
 });
 
@@ -312,8 +330,34 @@ describe('the R2 store', () => {
   });
 });
 
+describe('a file that already meets the requirements', () => {
+  it('is published as it was uploaded, for every destination, without a copy', async () => {
+    const post = await newPost();
+    const job = await createJob(post.postId, post.variantId, 'running');
+    const key = originalObjectKey(state.workspaceId, state.assetId);
+    const puts = store.puts.length;
+
+    for (const platform of ['facebook', 'instagram'] as const) {
+      const media = await renderAssetFor({
+        workspaceId: state.workspaceId,
+        postId: post.postId,
+        jobId: job,
+        variantId: post.variantId,
+        assetId: state.assetId,
+        platform,
+        postType: 'image',
+        kind: 'image',
+        fit: null,
+      });
+      expect(media).toMatchObject({ key, profile: 'original', mime: 'image/jpeg', width: 1200 });
+      expect(media.url).toContain(key);
+    }
+    expect(store.puts).toHaveLength(puts);
+  });
+});
+
 describe('temporary media lifecycle', () => {
-  it('uploads one object per shape and reuses it across destinations', async () => {
+  it('uploads one object per conversion and reuses it across destinations', async () => {
     const post = await newPost();
     const jobA = await createJob(post.postId, post.variantId, 'running');
     const jobB = await createJob(post.postId, post.variantId, 'queued');
@@ -323,7 +367,7 @@ describe('temporary media lifecycle', () => {
       postId: post.postId,
       jobId: jobA,
       variantId: post.variantId,
-      assetId: state.assetId,
+      assetId: state.webpAssetId,
       platform: 'facebook',
       postType: 'image',
       kind: 'image',
@@ -334,7 +378,7 @@ describe('temporary media lifecycle', () => {
       postId: post.postId,
       jobId: jobB,
       variantId: post.variantId,
-      assetId: state.assetId,
+      assetId: state.webpAssetId,
       platform: 'instagram',
       postType: 'image',
       kind: 'image',
@@ -373,7 +417,7 @@ describe('temporary media lifecycle', () => {
       postId: post.postId,
       jobId: job,
       variantId: post.variantId,
-      assetId: state.assetId,
+      assetId: state.webpAssetId,
       platform: 'instagram',
       postType: 'story',
       kind: 'image',
@@ -381,7 +425,7 @@ describe('temporary media lifecycle', () => {
     });
 
     // A 9:16 story is not the feed JPEG, so it is rendered and stored separately.
-    expect(story.profile).toContain('r0.562500');
+    expect(story.profile).toContain('1080x1920-pad');
     expect(store.puts.filter((put) => put.key === story.key)).toHaveLength(1);
     await releaseJobObjects(job);
   });

@@ -12,7 +12,7 @@
     "dev:api": "pnpm --filter @kinsopa/shared build && pnpm --filter @kinsopa/api dev",
     "dev:web": "pnpm --filter @kinsopa/web dev",
     "typecheck": "pnpm -r typecheck",
-    "test": "pnpm --filter @kinsopa/api test",
+    "test": "pnpm --filter @kinsopa/api test && pnpm --filter @kinsopa/web test",
     "lint": "pnpm -r lint",
     "db:generate": "pnpm --filter @kinsopa/api db:generate",
     "db:migrate": "pnpm --filter @kinsopa/api db:migrate",

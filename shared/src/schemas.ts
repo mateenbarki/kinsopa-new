@@ -151,7 +151,18 @@ export const startUploadSchema = z.object({
   kind: z.enum(['image', 'video']),
 });
 
+/** A draft's file that stayed on the user's device. */
+export const localMediaNoteSchema = z.object({
+  fileName: z.string().max(255),
+  kind: z.enum(['image', 'video']),
+});
+
+export type LocalMediaNote = z.infer<typeof localMediaNoteSchema>;
+
+const localMediaSchema = z.array(localMediaNoteSchema).max(35).optional();
+
 export const createPostSchema = z.object({
+  localMedia: localMediaSchema,
   body: z.string().max(63206).default(''),
   hashtags: z.array(z.string().max(120)).max(30).default([]),
   /** Accounts the post is prepared for. Empty is allowed for a plain draft. */
@@ -164,6 +175,7 @@ export const createPostSchema = z.object({
 });
 
 export const updatePostSchema = z.object({
+  localMedia: localMediaSchema,
   body: z.string().max(63206).optional(),
   hashtags: z.array(z.string().max(120)).max(30).optional(),
   socialAccountIds: z.array(uuidSchema).max(75).optional(),
@@ -174,7 +186,8 @@ export const updatePostSchema = z.object({
 });
 
 export const listPostsQuerySchema = z.object({
-  status: z.enum(['all', 'draft', 'scheduled', 'published', 'failed']).default('all'),
+  /** `active` is what is being published right now, not what is scheduled for later. */
+  status: z.enum(['all', 'draft', 'scheduled', 'published', 'failed', 'active']).default('all'),
   platform: platformSchema.optional(),
   q: z.string().trim().max(200).optional(),
   limit: z.coerce.number().int().min(1).max(100).default(20),

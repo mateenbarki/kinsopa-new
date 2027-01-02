@@ -5,7 +5,10 @@ import {
   checkTarget,
   captionLimitFor,
   mediaRuleFor,
+  planMedia,
+  planPublish,
   supportsPostType,
+  type LocalMediaNote,
   type MediaFacts,
   type PlatformKey,
   type PostDTO,
@@ -14,27 +17,30 @@ import {
   type TargetIssue,
 } from '@kinsopa/shared';
 import type { PublishPostPayload } from '../../lib/queries';
-import { kindForFile, uploadFile } from '../../lib/media';
+import { inspectFile, kindForFile } from '../../lib/media/files';
+import { loadLocalDraft, type LocalDraftItem } from '../../lib/media/localDrafts';
+import { describeOutput, type MediaChoice, type PublishMedia } from '../../lib/publishing/run';
 import { browserTimeZone, todayInZone, zonedDateTimeToInstant } from '../../lib/schedule';
 
+/**
+ * One file of the post. A file the user just picked lives in `file`, on this device,
+ * until the post is sent; one that was uploaded with an earlier version of the post
+ * is referred to by `assetId`.
+ */
 export interface ComposerMediaItem {
   id: string;
-  assetId: string | null;
   kind: 'image' | 'video';
   fileName: string;
-  mimeType: string;
-  sizeBytes: number;
-  width: number | null;
-  height: number | null;
-  durationSec: number | null;
+  facts: MediaFacts;
+  /** An object URL for a local file, a signed link for a stored one. */
   previewUrl: string | null;
-  /** 0–100 while the file travels to the store. */
-  progress: number;
-  status: 'uploading' | 'ready' | 'failed';
+  status: 'reading' | 'ready' | 'failed';
   error: string | null;
   fit: 'crop' | 'pad' | null;
-  /** Kept so a failed upload can be retried without asking for the file again. */
-  file?: File;
+  file: File | null;
+  assetId: string | null;
+  /** A stored post can hold a different version of the file for each account. */
+  versions: Record<string, MediaChoice>;
 }
 
 export interface TikTokSettings {
@@ -56,11 +62,11 @@ export interface ScheduleDraft {
 }
 
 export interface ComposerInput {
-  workspaceId: string | null;
   postType: PostTypeKey;
   accounts: SocialAccountDTO[];
   draft?: PostDTO | null;
-  request: <T>(path: string, options?: { method?: string; body?: unknown }) => Promise<T>;
+  /** The server's upload limit, once it is known. */
+  uploadLimitBytes: number | null;
 }
 
 const REMEMBER_KEY = 'kinsopa.composer.accounts';
@@ -81,6 +87,59 @@ function localId(): string {
   return `m${Date.now().toString(36)}${counter}`;
 }
 
+/** The files a saved post already has in storage, in order. */
+function storedMedia(draft: PostDTO): ComposerMediaItem[] {
+  const targets = draft.variants.filter((variant) => !variant.isOriginal && variant.media.length > 0);
+  const source = targets[0] ?? draft.variants.find((variant) => variant.media.length > 0);
+  return (source?.media ?? []).map((item, index) => ({
+    id: localId(),
+    kind: item.kind,
+    fileName: item.kind === 'video' ? 'Video' : 'Image',
+    facts: {
+      kind: item.kind,
+      mimeType: item.mimeType,
+      sizeBytes: item.sizeBytes,
+      width: item.width,
+      height: item.height,
+      durationSec: item.durationSec,
+    },
+    previewUrl: item.previewUrl ?? null,
+    status: 'ready',
+    error: null,
+    fit: item.fit ?? null,
+    file: null,
+    assetId: item.assetId,
+    versions: Object.fromEntries(
+      targets.flatMap((target) => {
+        const version = target.media[index];
+        return version?.assetId && target.socialAccountId
+          ? [[target.socialAccountId, { assetId: version.assetId, fit: version.fit ?? null }]]
+          : [];
+      }),
+    ),
+  }));
+}
+
+function localItem(
+  file: File,
+  kind: 'image' | 'video',
+  known?: Pick<ComposerMediaItem, 'facts' | 'fit' | 'fileName'>,
+): ComposerMediaItem {
+  return {
+    id: localId(),
+    kind,
+    fileName: known?.fileName ?? (file.name || (kind === 'video' ? 'Video' : 'Image')),
+    facts: known?.facts ?? { kind, mimeType: file.type, sizeBytes: file.size },
+    previewUrl: URL.createObjectURL(file),
+    status: known ? 'ready' : 'reading',
+    error: null,
+    fit: known?.fit ?? null,
+    file,
+    assetId: null,
+    versions: {},
+  };
+}
+
 export const EMPTY_TIKTOK: TikTokSettings = {
   privacyLevel: null,
   allowComment: false,
@@ -97,7 +156,7 @@ export const EMPTY_TIKTOK: TikTokSettings = {
  * disabled. Every rule comes from `@kinsopa/shared`, the same code the API uses.
  */
 export function useComposer(input: ComposerInput) {
-  const { workspaceId, postType, accounts, draft, request } = input;
+  const { postType, accounts, draft, uploadLimitBytes } = input;
   const shape = POST_TYPE_SHAPES[postType];
 
   const [selected, setSelected] = useState<string[]>(() => {
@@ -129,34 +188,64 @@ export function useComposer(input: ComposerInput) {
     return initial;
   });
 
-  const [media, setMedia] = useState<ComposerMediaItem[]>(() => {
-    if (!draft) return [];
-    const source =
-      draft.variants.find((variant) => !variant.isOriginal && variant.media.length > 0) ??
-      draft.variants.find((variant) => variant.media.length > 0);
-    return (source?.media ?? []).map((item) => ({
-      id: item.id || localId(),
-      assetId: item.assetId ?? null,
-      kind: item.kind,
-      fileName: item.kind === 'video' ? 'Video' : 'Image',
-      mimeType: item.mimeType,
-      sizeBytes: item.sizeBytes,
-      width: item.width ?? null,
-      height: item.height ?? null,
-      durationSec: item.durationSec ?? null,
-      previewUrl: item.previewUrl ?? null,
-      progress: 100,
-      status: 'ready' as const,
-      error: null,
-      fit: item.fit ?? null,
-    }));
-  });
+  const [media, setMedia] = useState<ComposerMediaItem[]>(() => (draft ? storedMedia(draft) : []));
+  /** Files of this draft that are only on the device where it was saved. */
+  const [missingFiles, setMissingFiles] = useState<LocalMediaNote[]>([]);
+
+  // Previews of local files hold on to their file until they are released.
+  const previews = useRef(new Set<string>());
+  useEffect(() => {
+    const shown = new Set(media.flatMap((item) => (item.file && item.previewUrl ? [item.previewUrl] : [])));
+    for (const url of previews.current) if (!shown.has(url)) URL.revokeObjectURL(url);
+    previews.current = shown;
+  }, [media]);
+  useEffect(
+    () => () => {
+      for (const url of previews.current) URL.revokeObjectURL(url);
+    },
+    [],
+  );
+
+  const draftId = draft?.id ?? null;
+  const expectsLocalFiles = (draft?.localMedia.length ?? 0) > 0;
+  useEffect(() => {
+    if (!draftId || !expectsLocalFiles) return;
+    let current = true;
+    void loadLocalDraft(draftId).then((items) => {
+      if (!current) return;
+      if (!items) {
+        setMissingFiles(draft?.localMedia ?? []);
+        return;
+      }
+      setMedia((stored) =>
+        items.flatMap((item) => {
+          if (item.type === 'local') return [localItem(item.file, item.kind, item)];
+          return stored.filter((entry) => entry.assetId === item.assetId);
+        }),
+      );
+    });
+    return () => {
+      current = false;
+    };
+    // The draft is read once, when it opens: later refetches must not undo edits.
+  }, [draftId, expectsLocalFiles]);
 
   const [tiktok, setTiktok] = useState<TikTokSettings>(() => {
     const stored = draft?.variants
       .map((variant) => variant.options?.tiktok as Partial<TikTokSettings> | undefined)
       .find(Boolean);
-    return stored ? { ...EMPTY_TIKTOK, ...stored } : EMPTY_TIKTOK;
+    if (!stored) return EMPTY_TIKTOK;
+    // Saved under TikTok's own names, which say what is switched off.
+    const saved = stored as Partial<Record<string, unknown>>;
+    return {
+      privacyLevel: typeof saved.privacyLevel === 'string' ? saved.privacyLevel : null,
+      allowComment: saved.disableComment === false,
+      allowDuet: saved.disableDuet === false,
+      allowStitch: saved.disableStitch === false,
+      brandContent: saved.brandContentToggle === true,
+      brandOrganic: saved.brandOrganicToggle === true,
+      consent: saved.consent === true,
+    };
   });
 
   const [schedule, setSchedule] = useState<ScheduleDraft>(() => {
@@ -177,15 +266,6 @@ export function useComposer(input: ComposerInput) {
       timeZone: zone,
     };
   });
-
-  const [uploading, setUploading] = useState(0);
-  const mounted = useRef(true);
-  useEffect(() => {
-    mounted.current = true;
-    return () => {
-      mounted.current = false;
-    };
-  }, []);
 
   const eligible = useMemo(
     () =>
@@ -249,89 +329,43 @@ export function useComposer(input: ComposerInput) {
     setMedia((current) => current.map((item) => (item.id === id ? { ...item, ...patch } : item)));
   }, []);
 
-  const runUpload = useCallback(
+  /** Reads what the file is. Nothing is sent anywhere. */
+  const inspect = useCallback(
     async (id: string, file: File, kind: 'image' | 'video') => {
-      if (!workspaceId) return;
-      setUploading((count) => count + 1);
       try {
-        const asset = await uploadFile({
-          request,
-          workspaceId,
-          file,
-          kind,
-          onProgress: (percent) => updateItem(id, { progress: percent }),
-        });
-        updateItem(id, {
-          assetId: asset.id,
-          status: 'ready',
-          progress: 100,
-          error: null,
-          previewUrl: asset.previewUrl,
-          mimeType: asset.mimeType,
-          sizeBytes: asset.sizeBytes,
-          width: asset.width,
-          height: asset.height,
-          durationSec: asset.durationSec,
-        });
+        updateItem(id, { facts: await inspectFile(file, kind), status: 'ready', error: null });
       } catch (error) {
         updateItem(id, {
           status: 'failed',
-          error: error instanceof Error ? error.message : 'That file could not be uploaded.',
+          error: error instanceof Error ? error.message : 'This file could not be read.',
         });
-      } finally {
-        setUploading((count) => Math.max(0, count - 1));
       }
     },
-    [request, updateItem, workspaceId],
+    [updateItem],
   );
 
   const addFiles = useCallback(
     (files: File[]) => {
-      if (files.length === 0) return;
-      const accepted: { item: ComposerMediaItem; file: File; kind: 'image' | 'video' }[] = [];
-
+      const accepted: ComposerMediaItem[] = [];
       for (const file of files) {
         const kind = kindForFile(file);
-        if (!kind) continue;
-        if (kind === 'image' && !limits.acceptsImage) continue;
-        if (kind === 'video' && !limits.acceptsVideo) continue;
-        accepted.push({
-          kind,
-          file,
-          item: {
-            id: localId(),
-            assetId: null,
-            kind,
-            fileName: file.name || (kind === 'video' ? 'Video' : 'Image'),
-            mimeType: file.type || '',
-            sizeBytes: file.size,
-            width: null,
-            height: null,
-            durationSec: null,
-            previewUrl: null,
-            progress: 0,
-            status: 'uploading',
-            error: null,
-            fit: null,
-            file,
-          },
-        });
+        if (kind === 'image' ? limits.acceptsImage : kind === 'video' && limits.acceptsVideo) {
+          accepted.push(localItem(file, kind!));
+        }
       }
       if (accepted.length === 0) return;
 
-      const kinds = new Set(accepted.map((entry) => entry.kind));
-      setMedia((current) => {
-        // A single-file type replaces what is there; a carousel appends.
-        const keep = limits.single || kinds.size > 0 && kinds.has('video') ? [] : current;
-        const room = limits.maxImages - keep.length;
-        return [...keep, ...accepted.slice(0, Math.max(0, room)).map((entry) => entry.item)];
-      });
+      // A single-file type replaces what is there; a carousel appends.
+      const replaces = limits.single || accepted.some((item) => item.kind === 'video');
+      const room = limits.maxImages - (replaces ? 0 : media.length);
+      const added = accepted.slice(0, Math.max(0, room));
+      for (const item of accepted.slice(added.length)) URL.revokeObjectURL(item.previewUrl!);
 
-      for (const entry of accepted) {
-        void runUpload(entry.item.id, entry.file, entry.kind);
-      }
+      setMedia((current) => [...(replaces ? [] : current), ...added]);
+      setMissingFiles([]);
+      for (const item of added) void inspect(item.id, item.file!, item.kind);
     },
-    [limits, runUpload],
+    [limits, inspect, media.length],
   );
 
   const removeMedia = useCallback((id: string) => {
@@ -342,31 +376,11 @@ export function useComposer(input: ComposerInput) {
     (id: string, file: File) => {
       const kind = kindForFile(file);
       if (!kind) return;
-      updateItem(id, {
-        kind,
-        fileName: file.name,
-        mimeType: file.type,
-        sizeBytes: file.size,
-        previewUrl: null,
-        progress: 0,
-        status: 'uploading',
-        error: null,
-        assetId: null,
-        file,
-      });
-      void runUpload(id, file, kind);
+      const { id: _id, ...replacement } = localItem(file, kind);
+      updateItem(id, replacement);
+      void inspect(id, file, kind);
     },
-    [runUpload, updateItem],
-  );
-
-  const retryMedia = useCallback(
-    (id: string) => {
-      const item = media.find((entry) => entry.id === id);
-      if (!item?.file) return;
-      updateItem(id, { status: 'uploading', progress: 0, error: null });
-      void runUpload(id, item.file, item.kind);
-    },
-    [media, runUpload, updateItem],
+    [inspect, updateItem],
   );
 
   const moveMedia = useCallback((id: string, direction: -1 | 1) => {
@@ -382,19 +396,31 @@ export function useComposer(input: ComposerInput) {
   }, []);
 
   const setFit = useCallback(
-    (id: string, fit: 'crop' | 'pad' | null) => updateItem(id, { fit }),
+    // A new choice starts from the file itself, not from a version made for an old one.
+    (id: string, fit: 'crop' | 'pad' | null) => updateItem(id, { fit, versions: {} }),
     [updateItem],
   );
 
-  const mediaFacts: MediaFacts[] = media.map((item) => ({
-    kind: item.kind,
-    mimeType: item.mimeType,
-    sizeBytes: item.sizeBytes,
-    width: item.width,
-    height: item.height,
-    durationSec: item.durationSec,
-    fit: item.fit,
-  }));
+  /** What will be made of each local file when the post is sent, by item. */
+  const conversions = useMemo(() => {
+    const local = media.filter((item) => item.file && item.status === 'ready');
+    const plan = planPublish({
+      media: local.map((item) => ({ ...item.facts, fit: item.fit })),
+      destinations: selectedAccounts.map((account) => ({
+        id: account.id,
+        platform: account.platform as PlatformKey,
+      })),
+      postType,
+      uploadLimitBytes,
+    });
+    const notes = new Map<string, string[]>();
+    for (const output of plan.outputs) {
+      if (!output.profile) continue;
+      const { id } = local[output.sourceIndex]!;
+      notes.set(id, [...(notes.get(id) ?? []), describeOutput(output)]);
+    }
+    return notes;
+  }, [media, selectedAccounts, postType, uploadLimitBytes]);
 
   /** Every reason a target cannot go out, keyed by account. */
   const issues = useMemo(() => {
@@ -405,7 +431,17 @@ export function useComposer(input: ComposerInput) {
         platform,
         postType,
         caption: perAccount[account.id] ?? caption,
-        media: mediaFacts,
+        // Judged as what the platform will receive: a file that is converted before it
+        // is sent only has to be right afterwards.
+        media: media.map(
+          (item) =>
+            planMedia({
+              facts: { ...item.facts, fit: item.fit },
+              platform,
+              postType,
+              uploadLimitBytes,
+            }).output,
+        ),
       });
       if (account.status === 'reconnect_needed') {
         accountIssues.unshift({
@@ -424,7 +460,7 @@ export function useComposer(input: ComposerInput) {
       map.set(account.id, accountIssues);
     }
     return map;
-  }, [selectedAccounts, postType, perAccount, caption, mediaFacts, tiktok]);
+  }, [selectedAccounts, postType, perAccount, caption, media, tiktok, uploadLimitBytes]);
 
   const scheduledInstant = useMemo(() => {
     if (!schedule.enabled) return null;
@@ -440,8 +476,10 @@ export function useComposer(input: ComposerInput) {
       return `No connected account can publish a ${postType} yet.`;
     }
     if (selectedAccounts.length === 0) return 'Select an account.';
-    if (media.some((item) => item.status === 'uploading')) return 'Wait for the upload to finish.';
-    if (media.some((item) => item.status === 'failed')) return 'A file failed to upload — retry it.';
+    if (media.some((item) => item.status === 'reading')) return 'Reading your files…';
+    if (media.some((item) => item.status === 'failed')) {
+      return 'A file could not be read. Replace or remove it.';
+    }
     if (shape.media !== 'none' && media.length === 0) {
       return shape.media === 'video' ? 'Add a video.' : 'Add an image.';
     }
@@ -472,7 +510,7 @@ export function useComposer(input: ComposerInput) {
     postType,
   ]);
 
-  const payload = useCallback((): PublishPostPayload => {
+  const payload = useCallback((files: Record<string, MediaChoice[]>): PublishPostPayload => {
     const options = (account: SocialAccountDTO) =>
       account.platform === 'tiktok'
         ? {
@@ -496,15 +534,66 @@ export function useComposer(input: ComposerInput) {
         socialAccountId: account.id,
         body: perAccount[account.id] ?? caption,
         hashtags: [],
-        media: media
-          .filter((item) => item.status === 'ready' && item.assetId)
-          .map((item) => ({ assetId: item.assetId as string, fit: item.fit })),
+        media: files[account.id] ?? [],
         options: options(account),
       })),
       scheduledAt: schedule.enabled ? (scheduledInstant?.toISOString() ?? null) : null,
       ...(schedule.enabled ? { timeZone: schedule.timeZone } : {}),
     };
-  }, [postType, caption, selectedAccounts, perAccount, media, schedule, scheduledInstant, tiktok]);
+  }, [postType, caption, selectedAccounts, perAccount, schedule, scheduledInstant, tiktok]);
+
+  const choiceFor = (item: ComposerMediaItem, accountId: string): MediaChoice =>
+    item.versions[accountId] ?? { assetId: item.assetId!, fit: item.fit };
+
+  /** Everything a publish needs, including the files that are still on this device. */
+  const publishInput = () => ({
+    postType,
+    accounts: selectedAccounts.map((account) => ({
+      id: account.id,
+      platform: account.platform as PlatformKey,
+    })),
+    media: media.map(
+      (item): PublishMedia => ({
+        fileName: item.fileName,
+        kind: item.kind,
+        fit: item.fit,
+        ...(item.file
+          ? { source: 'local', file: item.file, facts: item.facts }
+          : { source: 'asset', choiceFor: (accountId) => choiceFor(item, accountId) }),
+      }),
+    ),
+    scheduled: schedule.enabled,
+    payload,
+  });
+
+  /**
+   * The draft as the server stores it, and the files that stay here. Saving a draft
+   * never uploads: the server only learns their names.
+   */
+  const draftInput = (): { payload: PublishPostPayload; files: LocalDraftItem[] } => {
+    const stored = media.filter((item) => item.assetId);
+    return {
+      payload: {
+        ...payload(
+          Object.fromEntries(
+            selectedAccounts.map((account) => [
+              account.id,
+              stored.map((item) => choiceFor(item, account.id)),
+            ]),
+          ),
+        ),
+        localMedia: media
+          .filter((item) => item.file && item.status === 'ready')
+          .map((item) => ({ fileName: item.fileName.slice(0, 255), kind: item.kind })),
+      },
+      files: media.flatMap((item): LocalDraftItem[] => {
+        if (item.assetId) return [{ type: 'asset', assetId: item.assetId }];
+        if (!item.file || item.status !== 'ready') return [];
+        const { kind, fileName, fit, facts, file } = item;
+        return [{ type: 'local', kind, fileName, fit, facts, file }];
+      }),
+    };
+  };
 
   return {
     shape,
@@ -527,12 +616,12 @@ export function useComposer(input: ComposerInput) {
     remember,
     setRemember,
     media,
+    missingFiles,
+    conversions,
     limits,
-    uploading,
     addFiles,
     removeMedia,
     replaceMedia,
-    retryMedia,
     moveMedia,
     setFit,
     tiktok,
@@ -542,7 +631,8 @@ export function useComposer(input: ComposerInput) {
     scheduledInstant,
     issues,
     blockReason,
-    payload,
+    publishInput,
+    draftInput,
   };
 }
 

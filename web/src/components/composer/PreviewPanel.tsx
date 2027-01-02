@@ -16,7 +16,6 @@ export function PreviewPanel({
   composer,
   postType,
   brandName,
-  publishing,
   saving,
   onPublish,
   onSaveDraft,
@@ -24,7 +23,6 @@ export function PreviewPanel({
   composer: Composer;
   postType: PostTypeKey;
   brandName: string;
-  publishing: boolean;
   saving: boolean;
   onPublish: () => void;
   onSaveDraft: () => void;
@@ -65,7 +63,7 @@ export function PreviewPanel({
               <video src={current.previewUrl} className="size-full object-contain" muted controls playsInline />
             ) : (
               <div className="flex size-full items-center justify-center px-4 text-center text-[12px] text-muted">
-                {current ? 'Uploading…' : 'Add media to see it here.'}
+                {current ? 'This file has no preview.' : 'Add media to see it here.'}
               </div>
             )}
           </div>
@@ -214,7 +212,6 @@ export function PreviewPanel({
         <div className="mt-3 space-y-1.5">
           <Button
             onClick={onPublish}
-            loading={publishing}
             disabled={Boolean(blockReason) || saving}
             icon={<Send className="size-4" aria-hidden="true" />}
             className="w-full"

@@ -155,15 +155,8 @@ Composer changes (`ComposePage.tsx`):
 
 ## 7. Media retention for scheduled posts
 
-This is the one place the "delete immediately" rule bends, so make it explicit:
-
-- On scheduling, keep the uploaded file with `temp_uploads.expires_at = scheduled_for + 2h`
-  (maximum 30 days).
-- The cleanup job deletes expired files; if a file is missing at publish time the variant
-  fails with "The media for this post expired. Upload it again and reschedule."
-- Show the retention window in the schedule dialog: "Media is kept until this post publishes,
-  then deleted."
-- Never keep the file after the post publishes, fails or is cancelled.
+Files of a scheduled post stay in the bucket until it has been published, with no age limit, and are
+deleted right after. See [media-relay.md](./media-relay.md#5-cleanup).
 
 ## 8. Notifications (optional, after the core ships)
 

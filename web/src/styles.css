@@ -76,7 +76,21 @@
   }
 }
 
+@keyframes progress-unknown {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(300%);
+  }
+}
+
 @layer utilities {
+  /* A bar for work whose length is not known: it moves, but claims no percentage. */
+  .progress-unknown {
+    animation: progress-unknown 1.4s ease-in-out infinite;
+  }
+
   .sr-only-focusable:focus {
     position: static;
     width: auto;

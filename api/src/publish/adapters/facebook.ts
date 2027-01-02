@@ -63,7 +63,9 @@ function graph(
     url: `${options.base ?? GRAPH_URL}${path}`,
     method: options.method ?? 'POST',
     token: ctx.token,
-    tokenIn: 'form',
+    // A lookup carries its token in the query: a GET with a form body is refused by
+    // `fetch` itself, and would read as Facebook never answering.
+    tokenIn: options.query ? 'none' : 'form',
     ...(options.form ? { form: options.form } : {}),
     ...(options.query ? { query: { ...options.query, access_token: ctx.token } } : {}),
   });

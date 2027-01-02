@@ -34,13 +34,18 @@ import { originalObjectKey, setMediaStore } from '../src/media/storage.js';
 import { memoryMediaStore } from './helpers/memory-media-store.js';
 import { open, seal } from '../src/lib/crypto.js';
 import { adapterFor } from '../src/publish/adapters/index.js';
+import { tiktokChunkPlan } from '../src/publish/adapters/tiktok.js';
+import type { PublishContext } from '../src/publish/adapters/types.js';
 import {
+  adapterOptions,
   backoffMsFor,
   composeCaption,
   enqueuePublish,
   jobIdempotencyKey,
   pollProcessingJobs,
   retryIdempotencyKey,
+  retryTargets,
+  reviewStalledJobs,
   runDueJobs,
   saveTargets,
   silentLogger,
@@ -617,22 +622,21 @@ describe('token access', () => {
 });
 
 /**
- * Publishing with media, end to end: the engine prepares a render, the adapter is
- * handed a presigned store link, and the temporary object is deleted only once
- * every destination of the post has finished with it.
+ * Publishing with media, end to end: the adapter is handed a presigned link to the
+ * upload itself, and the file is deleted only once nothing needs it any more.
  */
 describe('publishing media', () => {
   const store = memoryMediaStore();
   const run2 = promisify(execFile);
   let dir = '';
-  let assetId = '';
+  let jpeg = '';
   let secondPageId = '';
 
   beforeAll(async () => {
     setMediaStore(store);
 
     dir = await mkdtemp(path.join(tmpdir(), 'kinsopa-publish-media-'));
-    const jpeg = path.join(dir, 'photo.jpg');
+    jpeg = path.join(dir, 'photo.jpg');
     await run2('ffmpeg', [
       '-y',
       '-f',
@@ -644,7 +648,17 @@ describe('publishing media', () => {
       jpeg,
     ]);
 
-    assetId = randomUUID();
+    secondPageId = await createAccount('facebook', `page-two-${run}`);
+  });
+
+  afterAll(async () => {
+    setMediaStore(null);
+    await db.delete(mediaObjects).where(eq(mediaObjects.workspaceId, state.workspaceId));
+    if (dir) await rm(dir, { recursive: true, force: true });
+  });
+
+  async function uploadedPhoto(): Promise<{ assetId: string; key: string }> {
+    const assetId = randomUUID();
     const key = originalObjectKey(state.workspaceId, assetId);
     await db.insert(mediaAssets).values({
       id: assetId,
@@ -660,18 +674,21 @@ describe('publishing media', () => {
       status: 'ready',
     });
     store.objects.set(key, await readFile(jpeg));
+    return { assetId, key };
+  }
 
-    secondPageId = await createAccount('facebook', `page-two-${run}`);
-  });
-
-  afterAll(async () => {
-    setMediaStore(null);
-    await db.delete(mediaObjects).where(eq(mediaObjects.workspaceId, state.workspaceId));
-    if (dir) await rm(dir, { recursive: true, force: true });
-  });
+  const isStored = async ({ assetId, key }: { assetId: string; key: string }) => {
+    const rows = await db.select().from(mediaAssets).where(eq(mediaAssets.id, assetId));
+    expect(rows.length === 1).toBe(store.objects.has(key));
+    return rows.length === 1;
+  };
 
   /** Saves an image post for the given pages and queues one job per page. */
-  async function queueImagePost(accountIds: string[]): Promise<string> {
+  async function queueImagePost(
+    accountIds: string[],
+    assetId: string,
+    scheduledAt: Date | null = null,
+  ): Promise<string> {
     const postId = await createDraftPost('Photo post');
     await saveTargets({
       workspaceId: state.workspaceId,
@@ -686,93 +703,305 @@ describe('publishing media', () => {
         media: [{ assetId, fit: null }],
         options: {},
       })),
-      scheduledAt: null,
+      scheduledAt,
       timeZone: null,
     });
-    await enqueuePublish({ workspaceId: state.workspaceId, postId });
+    await enqueuePublish({ workspaceId: state.workspaceId, postId, scheduledAt });
     return postId;
   }
 
-  it('publishes the rendered file and deletes it once the provider has it', async () => {
-    const postId = await queueImagePost([state.facebookAccountId]);
-
-    const fetchMock = vi.fn(async () => jsonResponse({ id: 'photo-1', post_id: '1001' }));
-    vi.stubGlobal('fetch', fetchMock);
-
-    await runDueJobs(5, silentLogger);
-
-    const variant = (await variantsOf(postId)).find(
-      (candidate) => candidate.socialAccountId !== null,
-    )!;
-    expect(variant.status).toBe('published');
-
-    // The Page was given the presigned store link, never a path on this host.
-    const [, init] = fetchMock.mock.calls[0] as [string, RequestInit];
-    expect(String(init.body)).toContain('r2.example');
-
-    const objects = await db
-      .select()
-      .from(mediaObjects)
-      .where(eq(mediaObjects.postId, postId));
-    expect(objects).toHaveLength(1);
-    expect(objects[0]!.state).toBe('deleted');
-    expect(store.objects.has(objects[0]!.key)).toBe(false);
-  });
-
-  it('keeps the shared file until a second destination finishes, even when it fails', async () => {
-    const postId = await queueImagePost([state.facebookAccountId, secondPageId]);
-
-    vi.stubGlobal(
-      'fetch',
-      vi.fn(async (url: string | URL | Request) => {
-        const href = String(url);
-        if (href.includes(`/page-two-${run}/photos`)) {
-          return jsonResponse(
-            { error: { message: 'Invalid parameter', type: 'OAuthException', code: 100 } },
-            400,
-          );
-        }
-        return jsonResponse({ id: 'photo-2', post_id: '1002' });
-      }),
+  const photoAccepted = () =>
+    vi.fn(async (_url: string | URL | Request, _init?: RequestInit) =>
+      jsonResponse({ id: 'photo-1', post_id: '1001' }),
     );
-
-    // Hold the second destination back, so the shared object can be observed
-    // between the two rather than after both have already finished.
-    const jobs = await jobsOf(postId);
-    const failing = jobs.find((job) => job.socialAccountId === secondPageId)!;
+  const targetsOf = async (postId: string) =>
+    (await variantsOf(postId)).filter((variant) => variant.socialAccountId !== null);
+  const holdBack = async (postId: string, accountId: string) => {
+    const job = (await jobsOf(postId)).find((row) => row.socialAccountId === accountId)!;
     await db
       .update(publishJobs)
       .set({ nextRunAt: new Date(Date.now() + 60 * 60_000) })
-      .where(eq(publishJobs.id, failing.id));
+      .where(eq(publishJobs.id, job.id));
+    return () =>
+      db.update(publishJobs).set({ nextRunAt: new Date() }).where(eq(publishJobs.id, job.id));
+  };
+
+  it('publishes the upload itself and deletes it once the provider has it', async () => {
+    const photo = await uploadedPhoto();
+    const postId = await queueImagePost([state.facebookAccountId], photo.assetId);
+    const fetchMock = photoAccepted();
+    vi.stubGlobal('fetch', fetchMock);
+    const conversions = store.puts.length;
 
     await runDueJobs(5, silentLogger);
-    const afterFirst = await db
+
+    expect((await targetsOf(postId))[0]!.status).toBe('published');
+    // The Page was given the presigned link of the original, never a path on this host.
+    const [, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(decodeURIComponent(String(init.body))).toContain(`r2.example/${photo.key}`);
+    expect(store.puts).toHaveLength(conversions);
+
+    expect(await isStored(photo)).toBe(false);
+    const [deletion] = await db
       .select()
       .from(mediaObjects)
-      .where(eq(mediaObjects.postId, postId));
-    expect(afterFirst).toHaveLength(1);
-    expect(afterFirst[0]!.state).toBe('stored');
-    expect(store.objects.has(afterFirst[0]!.key)).toBe(true);
+      .where(eq(mediaObjects.key, photo.key));
+    expect(deletion!.state).toBe('deleted');
+  });
 
+  it('keeps the file until the last destination is out', async () => {
+    const photo = await uploadedPhoto();
+    const postId = await queueImagePost([state.facebookAccountId, secondPageId], photo.assetId);
+    const resume = await holdBack(postId, secondPageId);
+    vi.stubGlobal('fetch', photoAccepted());
+
+    await runDueJobs(5, silentLogger);
+    expect((await targetsOf(postId)).map((target) => target.status).sort()).toEqual([
+      'published',
+      'queued',
+    ]);
+    expect(await isStored(photo)).toBe(true);
+
+    await resume();
+    await runDueJobs(5, silentLogger);
+    expect(await isStored(photo)).toBe(false);
+  });
+
+  it('keeps the file of a failed destination so it can be retried', async () => {
+    const photo = await uploadedPhoto();
+    const postId = await queueImagePost([state.facebookAccountId, secondPageId], photo.assetId);
+    let refuse = true;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string | URL | Request) =>
+        refuse && String(url).includes(`/page-two-${run}/photos`)
+          ? jsonResponse({ error: { message: 'Invalid parameter', code: 100 } }, 400)
+          : jsonResponse({ id: 'photo-2', post_id: '1002' }),
+      ),
+    );
+
+    await runDueJobs(5, silentLogger);
+    expect((await targetsOf(postId)).map((target) => target.status).sort()).toEqual([
+      'failed',
+      'published',
+    ]);
+    expect(await isStored(photo)).toBe(true);
+
+    refuse = false;
+    await retryTargets({ workspaceId: state.workspaceId, postId });
+    await runDueJobs(5, silentLogger);
+    expect((await targetsOf(postId)).map((target) => target.status)).toEqual([
+      'published',
+      'published',
+    ]);
+    expect(await isStored(photo)).toBe(false);
+  });
+
+  it('keeps a file another post still has to publish', async () => {
+    const photo = await uploadedPhoto();
+    const later = new Date(Date.now() + 40 * 24 * 60 * 60_000);
+    await queueImagePost([state.facebookAccountId], photo.assetId);
+    const scheduled = await queueImagePost([state.facebookAccountId], photo.assetId, later);
+    vi.stubGlobal('fetch', photoAccepted());
+
+    await runDueJobs(5, silentLogger);
+    expect((await targetsOf(scheduled))[0]!.status).toBe('queued');
+    expect(await isStored(photo)).toBe(true);
+  });
+
+  it('gives each destination the file that was prepared for it', async () => {
+    const [forFirst, forSecond] = [await uploadedPhoto(), await uploadedPhoto()];
+    const postId = await createDraftPost('Two versions');
+    const target = (socialAccountId: string, assetId: string) => ({
+      socialAccountId,
+      body: 'Two versions',
+      hashtags: [],
+      media: [{ assetId, fit: null }],
+      options: {},
+    });
+    await saveTargets({
+      workspaceId: state.workspaceId,
+      postId,
+      postType: 'image',
+      body: 'Two versions',
+      hashtags: [],
+      targets: [
+        target(state.facebookAccountId, forFirst.assetId),
+        target(secondPageId, forSecond.assetId),
+      ],
+      scheduledAt: null,
+    });
+    await enqueuePublish({ workspaceId: state.workspaceId, postId });
+    const fetchMock = photoAccepted();
+    vi.stubGlobal('fetch', fetchMock);
+    await runDueJobs(5, silentLogger);
+
+    const sent = fetchMock.mock.calls.map(([url, init]) => [
+      String(url),
+      decodeURIComponent(String(init?.body)),
+    ]);
+    expect(sent.find(([url]) => url!.includes(`/page-${run}/`))![1]).toContain(forFirst.key);
+    expect(sent.find(([url]) => url!.includes(`/page-two-${run}/`))![1]).toContain(forSecond.key);
+  });
+
+  it('tries again when storage fails before anything was sent', async () => {
+    const photo = await uploadedPhoto();
+    const postId = await queueImagePost([state.facebookAccountId], photo.assetId);
+    const presign = store.presignGet;
+    store.presignGet = async () => {
+      throw new Error('socket hang up');
+    };
+    const fetchMock = photoAccepted();
+    vi.stubGlobal('fetch', fetchMock);
+    await runDueJobs(5, silentLogger);
+    store.presignGet = presign;
+
+    expect(fetchMock).not.toHaveBeenCalled();
+    const [job] = await jobsOf(postId);
+    expect(job).toMatchObject({ status: 'queued', attempts: 1 });
+    expect(await isStored(photo)).toBe(true);
+  });
+});
+
+describe('interrupted work', () => {
+  it('gives a job whose process died to a person, without publishing again', async () => {
+    const postId = await createDraftPost('Crashed');
+    await prepareAndQueue(postId, state.facebookAccountId, 'Crashed');
     await db
       .update(publishJobs)
-      .set({ nextRunAt: new Date() })
-      .where(eq(publishJobs.id, failing.id));
-    await runDueJobs(5, silentLogger);
+      .set({ status: 'running', updatedAt: new Date(Date.now() - 2 * 60 * 60_000) })
+      .where(eq(publishJobs.postId, postId));
+    const fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
 
-    const afterAll = await db
-      .select()
-      .from(mediaObjects)
-      .where(eq(mediaObjects.postId, postId));
-    expect(afterAll).toHaveLength(1);
-    expect(afterAll[0]!.state).toBe('deleted');
-    expect(store.objects.has(afterAll[0]!.key)).toBe(false);
+    expect(await reviewStalledJobs()).toBe(1);
 
-    const variants = await variantsOf(postId);
-    const statuses = variants
-      .filter((candidate) => candidate.socialAccountId !== null)
-      .map((candidate) => candidate.status)
-      .sort();
-    expect(statuses).toEqual(['failed', 'published']);
+    expect((await jobsOf(postId))[0]!.status).toBe('needs_review');
+    const [post] = await db.select().from(posts).where(eq(posts.id, postId));
+    expect(post!.status).toBe('needs_review');
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('does not let polling postpone the review deadline', async () => {
+    const postId = await createDraftPost('Waiting');
+    await prepareAndQueue(postId, state.facebookAccountId, 'Waiting');
+    const since = new Date(Date.now() - 10 * 60_000);
+    await db
+      .update(postVariants)
+      .set({ status: 'processing', remoteContainerId: 'video-44', updatedAt: since })
+      .where(and(eq(postVariants.postId, postId), eq(postVariants.isOriginal, false)));
+    await db
+      .update(publishJobs)
+      .set({ status: 'running', nextRunAt: new Date(Date.now() - 1000) })
+      .where(eq(publishJobs.postId, postId));
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => jsonResponse({ status: { video_status: 'processing' } })),
+    );
+
+    await pollProcessingJobs(5, silentLogger);
+    const variant = (await variantsOf(postId)).find((row) => row.socialAccountId !== null)!;
+    expect(variant.status).toBe('processing');
+    expect(variant.updatedAt.getTime()).toBe(since.getTime());
+  });
+});
+
+describe('what the adapters receive', () => {
+  it('finds the TikTok settings where the composer puts them', () => {
+    expect(
+      adapterOptions({
+        options: {
+          postType: 'video',
+          tiktok: { privacyLevel: 'SELF_ONLY', disableDuet: true, brandContentToggle: true },
+        },
+      }),
+    ).toMatchObject({
+      postType: 'video',
+      privacyLevel: 'SELF_ONLY',
+      disableDuet: true,
+      brandContent: true,
+    });
+  });
+
+  it('adds the remainder of a large TikTok upload to its last chunk', () => {
+    const MB = 1024 * 1024;
+    expect(tiktokChunkPlan(40 * MB)).toEqual({ chunkSize: 40 * MB, totalChunks: 1 });
+    // 103 MB in 10 MB chunks: ten of them, and the last one carries 13 MB.
+    expect(tiktokChunkPlan(103 * MB)).toEqual({ chunkSize: 10 * MB, totalChunks: 10 });
+  });
+});
+
+describe('asking Facebook about a video', () => {
+  it('sends a request that fetch accepts', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string, init: RequestInit) => {
+        // The real constructor refuses what the network would never see.
+        const request = new Request(url, init);
+        expect(new URL(request.url).searchParams.get('access_token')).toBe('token');
+        return jsonResponse({ status: { video_status: 'ready' }, permalink_url: 'https://fb.test/1' });
+      }),
+    );
+    const context = {
+      account: { id: 'a', platform: 'facebook', externalId: 'page-1', displayName: 'Page' },
+      token: 'token',
+      bundle: { accessToken: 'token', expiresAt: null },
+      log: { info: () => undefined, warn: () => undefined },
+    } as unknown as PublishContext;
+    expect(await adapterFor('facebook')!.checkStatus!(context, 'video-1')).toMatchObject({
+      state: 'published',
+      remoteUrl: 'https://fb.test/1',
+    });
+  });
+});
+
+describe('an Instagram container that takes longer than one attempt', () => {
+  const context = (lastErrorCode: string | null) =>
+    ({
+      account: { id: 'a', platform: 'instagram', externalId: 'ig-1', displayName: 'ig' },
+      token: 'token',
+      bundle: { accessToken: 'token', expiresAt: null },
+      postType: 'video',
+      caption: '',
+      hashtags: [],
+      media: [],
+      options: {},
+      lastErrorCode,
+      log: { info: () => undefined, warn: () => undefined },
+    }) as unknown as PublishContext;
+
+  const provider = (statusCode: string) => {
+    const calls: string[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string | URL | Request) => {
+        calls.push(new URL(String(url)).pathname);
+        if (String(url).includes('media_publish')) return jsonResponse({ id: 'media-1' });
+        if (String(url).includes('permalink')) return jsonResponse({ permalink: 'https://ig.test/p/1' });
+        return jsonResponse({ status_code: statusCode });
+      }),
+    );
+    return calls;
+  };
+  const check = (code: string | null) => adapterFor('instagram')!.checkStatus!(context(code), 'box-1');
+
+  it('is published once it is ready, when no publish call was ever made', async () => {
+    const calls = provider('FINISHED');
+    expect(await check('awaiting_container')).toMatchObject({
+      state: 'published',
+      remoteUrl: 'https://ig.test/p/1',
+    });
+    expect(calls.filter((call) => call.endsWith('/media_publish'))).toHaveLength(1);
+  });
+
+  it('is never published twice when an earlier call may have worked', async () => {
+    const calls = provider('FINISHED');
+    expect((await check('outcome_unknown')).state).toBe('processing');
+    expect(calls.some((call) => call.endsWith('/media_publish'))).toBe(false);
+  });
+
+  it('is recognised as live when Instagram says so', async () => {
+    provider('PUBLISHED');
+    expect((await check('outcome_unknown')).state).toBe('published');
   });
 });

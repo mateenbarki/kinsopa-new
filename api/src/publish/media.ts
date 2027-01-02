@@ -106,9 +106,8 @@ export async function mediaFactsForAssets(input: {
 }
 
 /**
- * Prepares every file of one publishing job: the platform render is uploaded to
- * the media store once per shape, held for this job, and handed over as a signed
- * URL. A provider that wants the bytes instead gets a local copy on demand, which
+ * Prepares every file of one publishing job and hands it over as a signed URL: the
+ * upload itself when it meets the platform's requirements, a conversion otherwise. A provider that wants the bytes instead gets a local copy on demand, which
  * the engine removes when the attempt ends.
  */
 export async function prepareMedia(input: {

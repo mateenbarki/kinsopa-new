@@ -19,6 +19,12 @@ export default defineConfig({
       },
     },
   },
+  // Module workers can load code on demand: the conversion library stays a separate
+  // file that is only fetched for a video that has to be converted.
+  worker: { format: 'es' },
+  // Only reached from the worker, on demand. Found at that moment, the dev server would
+  // bundle them and reload the page in the middle of a publish.
+  optimizeDeps: { include: ['mediabunny', '@mediabunny/aac-encoder'] },
   build: {
     outDir: 'dist',
     sourcemap: true,

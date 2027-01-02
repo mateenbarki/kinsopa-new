@@ -40,6 +40,7 @@ import {
 } from '../../lib/queries';
 import { errorMessage } from '../../lib/errors';
 import { formatInZone } from '../../lib/schedule';
+import { forgetLocalDraft } from '../../lib/media/localDrafts';
 
 const TABS: { key: PostsFilters['status']; label: string }[] = [
   { key: 'all', label: 'All' },
@@ -186,13 +187,26 @@ export function PostsPage() {
               post={post}
               onDuplicate={() =>
                 duplicate.mutate(post.id, {
-                  onSuccess: () => toast.success('Copied into a new draft, with its files.'),
+                  onSuccess: (copy) => {
+                    const hadFiles =
+                      post.localMedia.length > 0 ||
+                      post.variants.some((variant) => variant.media.length > 0);
+                    const hasFiles = copy.post.variants.some((variant) => variant.media.length > 0);
+                    toast.success(
+                      hadFiles && !hasFiles
+                        ? 'Copied into a new draft. Its files are no longer stored, so add them again.'
+                        : 'Copied into a new draft.',
+                    );
+                  },
                   onError: (error) => toast.error(errorMessage(error, 'The post could not be copied.')),
                 })
               }
               onDelete={() =>
                 remove.mutate(post.id, {
-                  onSuccess: () => toast.success('Draft deleted.'),
+                  onSuccess: () => {
+                    void forgetLocalDraft(post.id);
+                    toast.success('Draft deleted.');
+                  },
                   onError: (error) => toast.error(errorMessage(error, 'The post could not be deleted.')),
                 })
               }
