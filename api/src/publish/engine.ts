@@ -21,6 +21,7 @@ import {
 } from '../db/schema.js';
 import { ApiError, badRequest, conflict, notFound } from '../lib/errors.js';
 import { ReconnectNeededError, accessTokenFor, markReconnectNeeded } from '../services/tokens.js';
+import { redact } from '../media/r2-errors.js';
 import { scrub } from './adapters/http.js';
 import { adapterFor } from './adapters/index.js';
 import type { AdapterResult, PublishContext, PublishLogger } from './adapters/types.js';
@@ -96,6 +97,12 @@ const STALLED_JOB_MINUTES = 60;
 /** How long a processing variant is polled before a person has to look at it. */
 const PROCESSING_MAX_AGE_MS = 30 * 60_000;
 const POLL_DELAY_SECONDS = 20;
+/**
+ * Jobs run one after the other, so a call that never returns would hold back every other
+ * post. Together these stay below STALLED_JOB_MINUTES: a job past that is really dead.
+ * Changed by tests only.
+ */
+export const JOB_DEADLINES_MS = { prepare: 5 * 60_000, publish: 40 * 60_000 };
 
 /** Provider codes that mean the stored credential is dead, not the content. */
 const RECONNECT_CODES = new Set([
@@ -426,6 +433,14 @@ export async function saveTargets(input: SaveTargetsInput): Promise<void> {
         .update(postVariants)
         .set({ status: 'draft', updatedAt: now })
         .where(and(eq(postVariants.postId, input.postId), eq(postVariants.status, 'queued')));
+      // The worker may have taken a job since the post was read. A second job beside that
+      // one would publish twice, so nothing of this save is kept.
+      const [running] = await tx
+        .select({ id: publishJobs.id })
+        .from(publishJobs)
+        .where(and(eq(publishJobs.postId, input.postId), eq(publishJobs.status, 'running')))
+        .limit(1);
+      if (running) throw conflict('This post is already being published.');
     }
   });
 }
@@ -745,6 +760,69 @@ interface ClaimedJob {
   workspace_id: string;
   attempts: number;
   max_attempts: number;
+  next_run_at: string | Date | null;
+  platform: string;
+}
+
+/** What a claim returns. Both claims share it, so every log line knows its platform. */
+const CLAIMED_COLUMNS = sql`
+  id, variant_id, social_account_id, post_id, workspace_id, attempts, max_attempts, next_run_at,
+  (select platform from social_accounts where id = publish_jobs.social_account_id) as platform
+`;
+
+/** Jobs this process is working on right now, by id, with the moment each began. */
+const activeJobs = new Map<string, number>();
+
+export function activeJobCount(): number {
+  return activeJobs.size;
+}
+
+/** The fields every `publish.*` line carries. Never a token, a caption or a media link. */
+function jobFields(
+  job: ClaimedJob,
+  jobStatus: string,
+  extra: Record<string, unknown> & { nextRunAt?: Date | null } = {},
+): Record<string, unknown> {
+  const now = Date.now();
+  const nextRunAt = extra.nextRunAt === undefined ? job.next_run_at : extra.nextRunAt;
+  return {
+    jobId: job.id,
+    postId: job.post_id,
+    variantId: job.variant_id,
+    platform: job.platform,
+    attempt: job.attempts,
+    maxAttempts: job.max_attempts,
+    elapsedMs: now - (activeJobs.get(job.id) ?? now),
+    now: new Date(now).toISOString(),
+    ...extra,
+    jobStatus,
+    nextRunAt: nextRunAt === null ? null : new Date(nextRunAt).toISOString(),
+  };
+}
+
+/** What a provider answered, in log form. */
+function responseFields(result: AdapterResult, providerRef: string | null) {
+  return {
+    state: result.state,
+    providerRef,
+    errorCode: result.errorCode ?? null,
+    reason: result.errorMessage ? redact(result.errorMessage) : null,
+  };
+}
+
+class DeadlineError extends Error {}
+
+/** Stops waiting for `work` after `ms`. The work itself cannot be stopped. */
+async function withDeadline<T>(work: Promise<T>, ms: number, message: string): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  const expired = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => reject(new DeadlineError(message)), ms);
+  });
+  try {
+    return await Promise.race([work, expired]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 function rowsOf<T>(result: unknown): T[] {
@@ -837,11 +915,72 @@ function adapterLogger(log: JobLogger, context: Record<string, unknown>): Publis
   };
 }
 
+interface JobEnd {
+  attemptId?: string | null;
+  errorCode: string | null;
+  errorMessage: string | null;
+  providerRef?: string | null;
+}
+
+/** Ends a job for good as failed: the variant, the job, the attempt and the log say why. */
+async function failJob(job: ClaimedJob, log: JobLogger, end: JobEnd): Promise<void> {
+  const { errorCode, errorMessage } = end;
+  await updateVariant(job.variant_id, { status: 'failed', errorCode, errorMessage });
+  await updateJob(job.id, {
+    status: 'failed',
+    nextRunAt: null,
+    lastErrorCode: errorCode,
+    lastErrorMessage: errorMessage,
+  });
+  await finishAttempt({ attemptId: end.attemptId ?? null, outcome: 'failed', ...end });
+  await releaseMedia(job.id, log, job.variant_id);
+  log.warn(
+    'publish.job_failed',
+    jobFields(job, 'failed', {
+      nextRunAt: null,
+      willRetry: false,
+      errorCode,
+      reason: errorMessage ? redact(errorMessage) : null,
+    }),
+  );
+}
+
+/** Hands a job whose outcome nobody knows to a person. It is never retried by itself. */
+async function sendToReview(job: ClaimedJob, log: JobLogger, end: JobEnd): Promise<void> {
+  const { errorCode, errorMessage } = end;
+  await updateVariant(job.variant_id, { status: 'needs_review', errorCode, errorMessage });
+  await updateJob(job.id, {
+    status: 'needs_review',
+    nextRunAt: null,
+    lastErrorCode: errorCode,
+    lastErrorMessage: errorMessage,
+  });
+  await finishAttempt({ attemptId: end.attemptId ?? null, outcome: 'needs_review', ...end });
+  log.warn(
+    'publish.job_failed',
+    jobFields(job, 'needs_review', {
+      nextRunAt: null,
+      willRetry: false,
+      errorCode,
+      reason: errorMessage ? redact(errorMessage) : null,
+    }),
+  );
+}
+
+const UNKNOWN_OUTCOME_MESSAGE =
+  'Kinsopa could not confirm this post. Check the account before publishing it again.';
+
 /**
  * Processes one claimed job. Every path writes an attempt row and a variant
- * status; nothing here throws to the caller.
+ * status. It only throws when the database does; `sent` then tells the caller whether
+ * the provider may have the post.
  */
-async function processJob(job: ClaimedJob, log: JobLogger): Promise<void> {
+async function processJob(
+  job: ClaimedJob,
+  log: JobLogger,
+  sent: { value: boolean },
+): Promise<void> {
+  log.info('publish.job_started', jobFields(job, 'running'));
   const variantRows = await db
     .select()
     .from(postVariants)
@@ -851,11 +990,19 @@ async function processJob(job: ClaimedJob, log: JobLogger): Promise<void> {
   if (!variant) {
     await updateJob(job.id, { status: 'cancelled', nextRunAt: null });
     await releaseMedia(job.id, log, job.variant_id);
+    log.info(
+      'publish.job_skipped',
+      jobFields(job, 'cancelled', { nextRunAt: null, reason: 'destination removed' }),
+    );
     return;
   }
   if (variant.status === 'published') {
     await updateJob(job.id, { status: 'succeeded', nextRunAt: null });
     await releaseMedia(job.id, log, job.variant_id);
+    log.info(
+      'publish.job_skipped',
+      jobFields(job, 'succeeded', { nextRunAt: null, reason: 'already published' }),
+    );
     return;
   }
 
@@ -866,18 +1013,10 @@ async function processJob(job: ClaimedJob, log: JobLogger): Promise<void> {
     .limit(1);
   const account = accountRows[0];
   if (!account) {
-    await updateVariant(job.variant_id, {
-      status: 'failed',
+    await failJob(job, log, {
       errorCode: 'account_missing',
       errorMessage: 'This account is no longer connected.',
     });
-    await updateJob(job.id, {
-      status: 'failed',
-      nextRunAt: null,
-      lastErrorCode: 'account_missing',
-      lastErrorMessage: 'This account is no longer connected.',
-    });
-    await releaseMedia(job.id, log, job.variant_id);
     return;
   }
 
@@ -885,20 +1024,11 @@ async function processJob(job: ClaimedJob, log: JobLogger): Promise<void> {
   const attemptId = await openAttempt(job.id, job.attempts);
 
   if (!adapter) {
-    const message = `${account.platform} cannot be published through Kinsopa yet.`;
-    await updateVariant(job.variant_id, {
-      status: 'failed',
+    await failJob(job, log, {
+      attemptId,
       errorCode: 'platform_unavailable',
-      errorMessage: message,
+      errorMessage: `${account.platform} cannot be published through Kinsopa yet.`,
     });
-    await updateJob(job.id, {
-      status: 'failed',
-      nextRunAt: null,
-      lastErrorCode: 'platform_unavailable',
-      lastErrorMessage: message,
-    });
-    await finishAttempt({ attemptId, outcome: 'failed', errorCode: 'platform_unavailable', errorMessage: message });
-    await releaseMedia(job.id, log, job.variant_id);
     return;
   }
 
@@ -906,20 +1036,24 @@ async function processJob(job: ClaimedJob, log: JobLogger): Promise<void> {
   let result: AdapterResult;
   let providerRef: string | null = null;
   let mediaCleanup: (() => Promise<void>) | null = null;
-  /** Until this is true the provider has heard nothing, so trying again is safe. */
-  let handedOver = false;
 
   try {
     await updateVariant(job.variant_id, { status: 'publishing' });
+    // The post says so too, so the list agrees and it can no longer be edited or sent again.
+    await refreshPostStatus(job.post_id);
 
     const access = await accessTokenFor(job.social_account_id);
     const postType = postTypeOf(variant);
-    const prepared = await prepareMedia({
-      workspaceId: job.workspace_id,
-      platform: account.platform,
-      postType,
-      items: mediaItemsOf(variant),
-    });
+    const prepared = await withDeadline(
+      prepareMedia({
+        workspaceId: job.workspace_id,
+        platform: account.platform,
+        postType,
+        items: mediaItemsOf(variant),
+      }),
+      JOB_DEADLINES_MS.prepare,
+      'The stored media could not be read in time.',
+    );
     mediaCleanup = prepared.cleanup;
     const media = prepared.media;
 
@@ -941,43 +1075,47 @@ async function processJob(job: ClaimedJob, log: JobLogger): Promise<void> {
       log: adapterLogger(log, context),
     };
 
-    handedOver = true;
-    result = await adapter.publish(ctx);
+    log.info('publish.adapter_started', jobFields(job, 'running', { postType, files: media.length }));
+    sent.value = true;
+    result = await withDeadline(
+      adapter.publish(ctx),
+      JOB_DEADLINES_MS.publish,
+      'The platform did not finish in time.',
+    );
     providerRef = result.providerRef ?? result.containerId ?? null;
+    log.info(
+      'publish.adapter_response',
+      jobFields(job, 'running', responseFields(result, providerRef)),
+    );
   } catch (error) {
     if (error instanceof ReconnectNeededError) {
-      await updateVariant(job.variant_id, {
-        status: 'failed',
-        errorCode: 'reconnect_needed',
-        errorMessage: error.message,
-      });
-      await updateJob(job.id, {
-        status: 'failed',
-        nextRunAt: null,
-        lastErrorCode: 'reconnect_needed',
-        lastErrorMessage: error.message,
-      });
-      await finishAttempt({
+      await failJob(job, log, {
         attemptId,
-        outcome: 'failed',
         errorCode: 'reconnect_needed',
         errorMessage: error.message,
       });
-      await releaseMedia(job.id, log, job.variant_id);
+      return;
+    }
+    if (error instanceof DeadlineError && sent.value) {
+      // The call may still go through: trying again could post twice.
+      await sendToReview(job, log, {
+        attemptId,
+        errorCode: 'outcome_unknown',
+        errorMessage: UNKNOWN_OUTCOME_MESSAGE,
+      });
       return;
     }
 
     const message = scrub(
       error instanceof Error ? error.message : 'Something went wrong while publishing.',
     );
-    log.error('publish failed', { ...context, message });
     const refused = error instanceof ApiError && error.statusCode < 500;
     result = {
       state: 'failed',
       errorCode: error instanceof ApiError ? error.code : 'internal_error',
       errorMessage: message,
       // Storage that did not answer before anything was sent is worth another try.
-      retryable: !handedOver && !refused,
+      retryable: !sent.value && !refused,
     };
   } finally {
     // The local copies made for byte uploads live only for this attempt.
@@ -1004,7 +1142,7 @@ async function processJob(job: ClaimedJob, log: JobLogger): Promise<void> {
     await finishAttempt({ attemptId, outcome: 'succeeded', providerRef });
     // The provider has the post: nothing needs the temporary media any more.
     await releaseMedia(job.id, log, job.variant_id);
-    log.info('published', { ...context, providerRef });
+    log.info('publish.job_completed', jobFields(job, 'succeeded', { nextRunAt: null, providerRef }));
     return;
   }
 
@@ -1017,9 +1155,10 @@ async function processJob(job: ClaimedJob, log: JobLogger): Promise<void> {
       errorCode,
       errorMessage,
     });
+    const nextRunAt = new Date(Date.now() + POLL_DELAY_SECONDS * 1000);
     await updateJob(job.id, {
       status: 'running',
-      nextRunAt: new Date(Date.now() + POLL_DELAY_SECONDS * 1000),
+      nextRunAt,
       lastErrorCode: errorCode,
       lastErrorMessage: errorMessage,
     });
@@ -1030,7 +1169,7 @@ async function processJob(job: ClaimedJob, log: JobLogger): Promise<void> {
       errorMessage,
       providerRef,
     });
-    log.info('awaiting provider confirmation', { ...context, providerRef });
+    log.info('publish.job_processing', jobFields(job, 'running', { nextRunAt, providerRef, errorCode }));
     return;
   }
 
@@ -1041,7 +1180,7 @@ async function processJob(job: ClaimedJob, log: JobLogger): Promise<void> {
   }
 
   if (retryable) {
-    const delay = backoffMsFor(job.attempts - 1);
+    const nextRunAt = new Date(Date.now() + backoffMsFor(job.attempts - 1));
     await updateVariant(job.variant_id, {
       status: 'queued',
       errorCode,
@@ -1049,64 +1188,97 @@ async function processJob(job: ClaimedJob, log: JobLogger): Promise<void> {
     });
     await updateJob(job.id, {
       status: 'queued',
-      nextRunAt: new Date(Date.now() + delay),
+      nextRunAt,
       lastErrorCode: errorCode,
       lastErrorMessage: errorMessage,
     });
     await finishAttempt({ attemptId, outcome: 'failed', errorCode, errorMessage, providerRef });
-    log.warn('publish failed, retrying', { ...context, errorCode, delayMs: delay });
+    log.warn(
+      'publish.job_failed',
+      jobFields(job, 'queued', {
+        nextRunAt,
+        willRetry: true,
+        errorCode,
+        reason: errorMessage ? redact(errorMessage) : null,
+      }),
+    );
     return;
   }
 
-  await updateVariant(job.variant_id, { status: 'failed', errorCode, errorMessage });
-  await updateJob(job.id, {
-    status: 'failed',
-    nextRunAt: null,
-    lastErrorCode: errorCode,
-    lastErrorMessage: errorMessage,
-  });
-  await finishAttempt({ attemptId, outcome: 'failed', errorCode, errorMessage, providerRef });
-  await releaseMedia(job.id, log, job.variant_id);
-  log.warn('publish failed', { ...context, errorCode });
+  await failJob(job, log, { attemptId, errorCode, errorMessage, providerRef });
 }
 
 /**
- * Claims up to `limit` due jobs and runs them one at a time. One job's failure
- * never stops the batch, and the post status is recomputed after each of them.
+ * Takes the due job that has waited longest. One at a time: a job claimed in advance would
+ * be stuck as "running" if the process died before reaching it.
  */
-export async function runDueJobs(limit: number, log: JobLogger = silentLogger): Promise<number> {
+async function claimDueJob(): Promise<ClaimedJob | null> {
   const claimed = await db.execute(sql`
     update publish_jobs
        set status = 'running', attempts = publish_jobs.attempts + 1, updated_at = now()
-     where id in (
+     where id = (
        select id from publish_jobs
         where status = 'queued' and coalesce(next_run_at, now()) <= now()
         order by coalesce(next_run_at, now()) asc
-        limit ${Math.max(1, limit)}
+        limit 1
         for update skip locked
      )
-    returning id, variant_id, social_account_id, post_id, workspace_id, attempts, max_attempts
+    returning ${CLAIMED_COLUMNS}
   `);
+  return rowsOf<ClaimedJob>(claimed)[0] ?? null;
+}
 
-  const jobs = rowsOf<ClaimedJob>(claimed);
-  for (const job of jobs) {
+/** Settles a job whose bookkeeping failed, without claiming more than is known. */
+async function settleCrashedJob(job: ClaimedJob, log: JobLogger, sent: boolean): Promise<void> {
+  const [variant] = await db
+    .select({ status: postVariants.status })
+    .from(postVariants)
+    .where(eq(postVariants.id, job.variant_id));
+  if (variant?.status === 'published') {
+    await updateJob(job.id, { status: 'succeeded', nextRunAt: null });
+  } else if (variant?.status === 'processing') {
+    // Polling finds it: the job is still "running".
+  } else if (sent) {
+    await sendToReview(job, log, {
+      errorCode: 'outcome_unknown',
+      errorMessage: UNKNOWN_OUTCOME_MESSAGE,
+    });
+  } else {
+    await failJob(job, log, {
+      errorCode: 'internal_error',
+      errorMessage: 'Something went wrong while publishing.',
+    });
+  }
+}
+
+/**
+ * Runs up to `limit` due jobs one at a time. One job's failure never stops the others, and
+ * the post status is recomputed after each of them. `stopping` ends it between two jobs.
+ */
+export async function runDueJobs(
+  limit: number,
+  log: JobLogger = silentLogger,
+  stopping: () => boolean = () => false,
+): Promise<number> {
+  let count = 0;
+  while (count < Math.max(1, limit) && !stopping()) {
+    const job = await claimDueJob();
+    if (!job) break;
+    count += 1;
+    activeJobs.set(job.id, Date.now());
+    const sent = { value: false };
     try {
-      await processJob(job, log);
+      log.info('publish.job_claimed', jobFields(job, 'running'));
+      await processJob(job, log, sent);
     } catch (error) {
       log.error('publish job crashed', {
-        jobId: job.id,
-        message: error instanceof Error ? scrub(error.message) : 'unknown error',
+        ...jobFields(job, 'running'),
+        reason: error instanceof Error ? redact(error.message).slice(0, 300) : 'unknown error',
       });
-      try {
-        await updateJob(job.id, { status: 'failed', nextRunAt: null });
-        await updateVariant(job.variant_id, {
-          status: 'failed',
-          errorCode: 'internal_error',
-          errorMessage: 'Something went wrong while publishing.',
-        });
-      } catch {
-        // Nothing else to do: the next tick will not see this job again.
-      }
+      // If this fails too, the review of stalled jobs picks the job up.
+      await settleCrashedJob(job, log, sent.value).catch(() => undefined);
+    } finally {
+      activeJobs.delete(job.id);
     }
     try {
       await refreshPostStatus(job.post_id);
@@ -1118,37 +1290,54 @@ export async function runDueJobs(limit: number, log: JobLogger = silentLogger): 
     }
   }
 
-  return jobs.length;
+  return count;
 }
 
 /**
- * Hands jobs whose process died in the middle of them to a person. What the provider
- * received before the crash is unknown, so they are never retried automatically —
- * but without this they would read "Publishing" and keep their files forever.
+ * Settles jobs whose process died in the middle of them. One that had not begun (its
+ * destination is still "queued", and becomes "publishing" before anything is sent) goes
+ * back into the queue. For any other, what the provider received is unknown, so it goes to
+ * a person and is never retried automatically — but without this it would read
+ * "Publishing" and keep its files forever.
  */
 export async function reviewStalledJobs(log: JobLogger = silentLogger): Promise<number> {
   const message =
     'Kinsopa was interrupted while publishing this. Check the account before publishing it again.';
-  const stalled = rowsOf<{ id: string; variant_id: string; post_id: string }>(
+  const stalled = rowsOf<{ id: string; variant_id: string; post_id: string; requeued: boolean }>(
     await db.execute(sql`
       update publish_jobs j
-         set status = 'needs_review', next_run_at = null, updated_at = now(),
-             last_error_code = 'interrupted', last_error_message = ${message}
+         set status = (case when v.status = 'queued' then 'queued' else 'needs_review' end)
+                        ::publish_job_status,
+             next_run_at = case when v.status = 'queued' then now() end,
+             last_error_code = case when v.status = 'queued' then j.last_error_code else 'interrupted' end,
+             last_error_message = case when v.status = 'queued' then j.last_error_message else ${message} end,
+             updated_at = now()
         from post_variants v
        where v.id = j.variant_id
          and j.status = 'running' and v.status <> 'processing'
          and j.updated_at < now() - make_interval(mins => ${STALLED_JOB_MINUTES})
-      returning j.id, j.variant_id, j.post_id
+      returning j.id, j.variant_id, j.post_id, v.status = 'queued' as requeued
     `),
   );
   for (const job of stalled) {
+    const fields = { jobId: job.id, postId: job.post_id, variantId: job.variant_id };
+    if (job.requeued) {
+      log.warn('publish.job_requeued', { ...fields, reason: 'interrupted before it began' });
+      continue;
+    }
     await updateVariant(job.variant_id, {
       status: 'needs_review',
       errorCode: 'interrupted',
       errorMessage: message,
     });
     await refreshPostStatus(job.post_id);
-    log.warn('stalled job needs review', { jobId: job.id, variantId: job.variant_id });
+    log.warn('publish.job_failed', {
+      ...fields,
+      jobStatus: 'needs_review',
+      willRetry: false,
+      errorCode: 'interrupted',
+      reason: message,
+    });
   }
   return stalled.length;
 }
@@ -1174,18 +1363,21 @@ export async function pollProcessingJobs(
         limit ${Math.max(1, limit)}
         for update of j skip locked
      )
-    returning id, variant_id, social_account_id, post_id, workspace_id, attempts, max_attempts
+    returning ${CLAIMED_COLUMNS}
   `);
 
   const jobs = rowsOf<ClaimedJob>(claimed);
   for (const job of jobs) {
+    activeJobs.set(job.id, Date.now());
     try {
       await pollJob(job, log);
     } catch (error) {
       log.error('poll job crashed', {
-        jobId: job.id,
-        message: error instanceof Error ? error.message : 'unknown error',
+        ...jobFields(job, 'running'),
+        reason: error instanceof Error ? redact(error.message).slice(0, 300) : 'unknown error',
       });
+    } finally {
+      activeJobs.delete(job.id);
     }
     try {
       await refreshPostStatus(job.post_id);
@@ -1215,23 +1407,10 @@ async function pollJob(job: ClaimedJob, log: JobLogger): Promise<void> {
   // A processing post nobody can confirm within half an hour is a person's job,
   // not the queue's: it may be live, so it must never be retried automatically.
   if (Date.now() - variant.updatedAt.getTime() > PROCESSING_MAX_AGE_MS) {
-    await updateVariant(job.variant_id, {
-      status: 'needs_review',
-      errorCode: 'needs_review',
-      errorMessage:
-        'Kinsopa could not confirm this post. Check the account before publishing it again.',
-    });
-    await updateJob(job.id, {
-      status: 'needs_review',
-      nextRunAt: null,
-      lastErrorCode: 'needs_review',
-      lastErrorMessage: 'Kinsopa could not confirm this post.',
-    });
-    await finishAttempt({
+    await sendToReview(job, log, {
       attemptId: await openAttempt(job.id, job.attempts),
-      outcome: 'needs_review',
       errorCode: 'needs_review',
-      errorMessage: 'Kinsopa could not confirm this post.',
+      errorMessage: UNKNOWN_OUTCOME_MESSAGE,
       providerRef: containerId,
     });
     return;
@@ -1244,13 +1423,10 @@ async function pollJob(job: ClaimedJob, log: JobLogger): Promise<void> {
     .limit(1);
   const account = accountRows[0];
   if (!account) {
-    await updateVariant(job.variant_id, {
-      status: 'failed',
+    await failJob(job, log, {
       errorCode: 'account_missing',
       errorMessage: 'This account is no longer connected.',
     });
-    await updateJob(job.id, { status: 'failed', nextRunAt: null });
-    await releaseMedia(job.id, log, job.variant_id);
     return;
   }
 
@@ -1260,12 +1436,10 @@ async function pollJob(job: ClaimedJob, log: JobLogger): Promise<void> {
     return;
   }
   if (!containerId) {
-    await updateVariant(job.variant_id, {
-      status: 'needs_review',
+    await sendToReview(job, log, {
       errorCode: 'needs_review',
-      errorMessage: 'Kinsopa could not confirm this post. Check the account before publishing again.',
+      errorMessage: UNKNOWN_OUTCOME_MESSAGE,
     });
-    await updateJob(job.id, { status: 'needs_review', nextRunAt: null });
     return;
   }
 
@@ -1293,20 +1467,22 @@ async function pollJob(job: ClaimedJob, log: JobLogger): Promise<void> {
     result = await adapter.checkStatus(ctx, containerId);
   } catch (error) {
     if (error instanceof ReconnectNeededError) {
-      await updateVariant(job.variant_id, {
-        status: 'failed',
-        errorCode: 'reconnect_needed',
-        errorMessage: error.message,
-      });
-      await updateJob(job.id, { status: 'failed', nextRunAt: null });
+      await failJob(job, log, { errorCode: 'reconnect_needed', errorMessage: error.message });
       return;
     }
     log.warn('poll failed', {
-      ...context,
-      message: error instanceof Error ? scrub(error.message) : 'unknown error',
+      ...jobFields(job, 'running'),
+      reason: error instanceof Error ? redact(error.message) : 'unknown error',
     });
     return;
   }
+  log.info(
+    'publish.adapter_response',
+    jobFields(job, 'running', {
+      check: true,
+      ...responseFields(result, result.providerRef ?? containerId),
+    }),
+  );
 
   const attemptId = await openAttempt(job.id, job.attempts);
 
@@ -1329,7 +1505,10 @@ async function pollJob(job: ClaimedJob, log: JobLogger): Promise<void> {
       providerRef: result.providerRef ?? containerId,
     });
     await releaseMedia(job.id, log, job.variant_id);
-    log.info('published after polling', context);
+    log.info(
+      'publish.job_completed',
+      jobFields(job, 'succeeded', { nextRunAt: null, providerRef: result.providerRef ?? containerId }),
+    );
     return;
   }
 
@@ -1351,28 +1530,16 @@ async function pollJob(job: ClaimedJob, log: JobLogger): Promise<void> {
       errorMessage: result.errorMessage ?? null,
       providerRef: containerId,
     });
+    log.info('publish.job_processing', jobFields(job, 'running', { providerRef: containerId }));
     return;
   }
 
-  await updateVariant(job.variant_id, {
-    status: 'failed',
-    errorCode: result.errorCode ?? null,
-    errorMessage: result.errorMessage ?? null,
-  });
-  await updateJob(job.id, {
-    status: 'failed',
-    nextRunAt: null,
-    lastErrorCode: result.errorCode ?? null,
-    lastErrorMessage: result.errorMessage ?? null,
-  });
-  await finishAttempt({
+  await failJob(job, log, {
     attemptId,
-    outcome: 'failed',
     errorCode: result.errorCode ?? null,
     errorMessage: result.errorMessage ?? null,
     providerRef: containerId,
   });
-  await releaseMedia(job.id, log, job.variant_id);
 }
 
 // ---------------------------------------------------------------------------

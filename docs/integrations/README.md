@@ -166,7 +166,7 @@ crash the API — they only keep that platform `not_configured`.
 | `MEDIA_PUBLIC_BASE` | Public base for signed media links, e.g. `https://app.kinsopa.com/api`. Providers fetch media from it, so it must be reachable from the internet |
 | `MEDIA_URL_SECRET` | Signs upload/download links. Falls back to `TOKEN_ENCRYPTION_KEY` |
 | `MEDIA_TMP_DIR`, `MAX_UPLOAD_MB`, `UPLOAD_PART_MB`, `MEDIA_RETENTION_HOURS`, `MEDIA_CLEANUP_ENABLED` | Media pipeline: scratch space (never a store), size caps, part size, how long an unreferenced object is kept, and whether unneeded files are deleted automatically (off by default) |
-| `WORKER_ENABLED` | `1` starts the in-process worker (publish jobs, provider polling, media sweep). `0` runs the API without background work |
+| `WORKER_ENABLED` | The in-process worker (publish jobs, provider polling, media sweep). Default `1`. `0` runs the API without background work: posts are accepted and stay on "Waiting" |
 | `WORKER_INTERVAL_MS` | Worker tick, default 2000 |
 | `QUEUE_ENABLED` | `1` starts pg-boss in the API process (optional; the in-process worker runs the jobs) |
 | `DEMO_SIGN_IN` | `1` in development only: the demo account on the sign-in page, with sample connections that cannot publish |

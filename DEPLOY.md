@@ -47,6 +47,40 @@ Create a PostgreSQL 16 database (a Northflank add-on works) and keep its connect
    schema. Migrations are additive and tracked in `api/drizzle/meta`, so running them twice is a
    no-op.
 
+### The publishing worker
+
+Posts are sent by a worker inside the API process; there is no second service to deploy. It is on
+unless `WORKER_ENABLED=0`. With `0` every publish request is still answered with `202` and the post
+then stays on "Waiting", so do not set it on the only API instance. `QUEUE_ENABLED` has nothing to do
+with publishing.
+
+**Before switching on a worker that was off**, look at what is waiting: it sends every due job at
+once, oldest first, including posts that people have since published by hand.
+
+```sql
+select j.id, j.post_id, a.platform, a.display_name, j.status, j.attempts, j.next_run_at, j.created_at
+  from publish_jobs j join social_accounts a on a.id = j.social_account_id
+ where j.status in ('queued', 'running')
+ order by j.next_run_at;
+```
+
+Cancel a post that should not go out any more in the app (or `POST …/posts/:postId/cancel`) before
+the deploy. Nothing has to be queued again.
+
+To check a deployed worker:
+
+1. `GET /healthz` → `worker`: `enabled` and `started` are `true`, and `lastSuccessfulTick` is a few
+   seconds old. It can be older while `activeJobs` is above 0, because a large upload is one tick.
+   `lastError` stays after the worker recovered; compare its `at` with `lastSuccessfulTick`.
+2. In the log: `publish.worker_started` at startup, then `publish.worker_tick` once a minute while
+   idle. `publish.worker_disabled` means the variable is `0`.
+3. One post is one `jobId`: `publish.job_claimed`, `job_started`, `adapter_started`,
+   `adapter_response`, then `job_completed`, `job_processing` (the platform is still working and is
+   asked again every 20 seconds) or `job_failed` with `reason` and `willRetry`.
+
+Jobs run one after the other. One whose process died is settled after an hour: back into the queue
+if nothing had been sent, otherwise "Needs a look", because sending it again could post it twice.
+
 ### Automatic media cleanup
 
 Automatic deletion of uploaded files is **off** until `MEDIA_CLEANUP_ENABLED=1`. Until then files
