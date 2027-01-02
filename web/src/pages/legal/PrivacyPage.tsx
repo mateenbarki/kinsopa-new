@@ -2,10 +2,11 @@ import { LegalLayout, LegalSection } from './LegalLayout';
 
 export function PrivacyPage() {
   return (
-    <LegalLayout title="Privacy policy" updated="30 December 2026">
+    <LegalLayout title="Privacy policy" updated="2 January 2027">
       <p>
         Kinsopa is a publishing bridge. We hold the text and settings of your posts, the metadata of
-        the accounts you connect, and the status of each publish. We do not keep your media.
+        the accounts you connect, and the status of each publish. Your media is stored only for
+        publishing, not as a library.
       </p>
 
       <LegalSection title="What we collect">
@@ -34,19 +35,42 @@ export function PrivacyPage() {
         </ul>
       </LegalSection>
 
-      <LegalSection title="What we never keep">
-        <p>
-          Media files you upload are written to temporary disk, streamed or handed to the platforms as
-          expiring signed URLs, and deleted as soon as every target has finished. A hard expiry removes
-          anything left after two hours, and a startup sweep removes orphans from a restart. We don’t keep a
-          copy.
-        </p>
+      <LegalSection title="Your media">
+        <ul className="list-disc space-y-1.5 pl-5">
+          <li>
+            <strong className="font-medium text-ink">Before you post</strong>: files you select stay in
+            your browser. If a platform needs another format, your own device converts the file.
+            Drafts keep newly added files in the browser they were saved in, and we only receive their
+            names.
+          </li>
+          <li>
+            <strong className="font-medium text-ink">When you click Post or Schedule</strong>: the final
+            files are uploaded to private temporary storage at Cloudflare R2. The platforms you
+            selected receive them from there, through links that expire or as a direct upload.
+          </li>
+          <li>
+            <strong className="font-medium text-ink">While a post needs them</strong>: the files stay
+            stored. A scheduled post keeps its files until it has been published, however far away its
+            date is. They also stay while a platform is still fetching or processing them, and while a
+            publish is being retried.
+          </li>
+          <li>
+            <strong className="font-medium text-ink">If publishing fails</strong>: the files are kept for
+            about 7 days after the failure so you can try again.
+          </li>
+          <li>
+            <strong className="font-medium text-ink">Afterwards</strong>: once no post needs a file any
+            more, it becomes eligible for automatic deletion. That is not instant: it can be delayed by
+            retries, or until our cleanup process has run.
+          </li>
+        </ul>
       </LegalSection>
 
       <LegalSection title="Cookies and storage">
         <p>
           We set only what the product needs to work: the Clerk session cookie that keeps you signed
-          in, and a local storage entry remembering which workspace you last had open. We do not run
+          in, and browser storage for the workspace you last had open, your composer choices, the
+          files of your drafts and temporary files while your device converts a video. We do not run
           advertising or analytics trackers.
         </p>
       </LegalSection>
@@ -56,6 +80,7 @@ export function PrivacyPage() {
           <li>Clerk — authentication and session management.</li>
           <li>The social platforms you connect, when you publish or refresh a connection.</li>
           <li>Polar — payments and subscriptions.</li>
+          <li>Cloudflare — temporary storage of the media you publish.</li>
           <li>Our hosting providers, which process data on our instructions.</li>
         </ul>
         <p>We do not sell personal data.</p>
@@ -66,7 +91,7 @@ export function PrivacyPage() {
           Post text and connection metadata stay until you delete them, delete the workspace, or delete
           your account. Deleting a workspace removes its posts, connections, encrypted tokens and
           memberships. Deleting your account removes your workspaces you own and your memberships.
-          Temporary media is removed automatically and never survives two hours.
+          Published media follows its own rules, described under “Your media” above.
         </p>
         <p>
           See <a className="text-deep-pink underline transition-colors hover:text-rose-hover" href="/data-deletion">data deletion</a> for the

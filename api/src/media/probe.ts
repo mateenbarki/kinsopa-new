@@ -343,7 +343,7 @@ export async function probeMedia(filePath: string): Promise<ProbeResult> {
     const mimeType = IMAGE_CODECS[codec] ?? IMAGE_CONTAINER_MIME[container];
     if (!mimeType) {
       throw badRequest(
-        `That image is ${codec || container || 'an unknown format'}, which we cannot convert. Use JPEG, PNG, WebP or GIF.`,
+        `That image is ${codec || container || 'an unknown format'}, which no platform takes. Use JPEG, PNG, WebP or GIF.`,
       );
     }
     const { image } = await readHeaders(filePath);

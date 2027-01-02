@@ -22,9 +22,9 @@ export function Faq() {
         <PlatformRow size="small" className="mt-4 flex" />
       </Item>
       <Item question="Do you store my files?">
-        For as long as a post needs them. Your files are stored so each platform can fetch them,
-        and anything no longer attached to a post is deleted after 30 days. We keep your text and
-        the links to your posts.
+        For as long as a post needs them. Files stay on your device until you post or schedule. They
+        are then stored so each platform can fetch them, and can be deleted once no post needs them.
+        We keep your text and the links to your posts.
       </Item>
       <Item question="Do you need my social passwords?">
         No. You sign in on each platform’s own page, and you can disconnect an account at any time.

@@ -40,6 +40,8 @@ import {
 } from '../../lib/queries';
 import { errorMessage } from '../../lib/errors';
 import { formatInZone } from '../../lib/schedule';
+import { preparationFor } from '../../lib/publishing/prepare';
+import { usePublishing } from '../../lib/publishing/PublishProvider';
 import { forgetLocalDraft } from '../../lib/media/localDrafts';
 
 const TABS: { key: PostsFilters['status']; label: string }[] = [
@@ -69,6 +71,7 @@ export function PostsPage() {
   const remove = useDeletePost(workspaceId);
   const retry = useRetryTargets(workspaceId);
   const cancel = useCancelPost(workspaceId);
+  const publishing = usePublishing();
   const toast = useToast();
 
   const setTab = (next: string) => {
@@ -79,6 +82,16 @@ export function PostsPage() {
   };
 
   const items = posts.data?.posts ?? [];
+
+  /** Converts stored files these targets need, here. False when none of them needs it. */
+  const prepare = (post: PostDTO, targets: PostVariantDTO[]): boolean => {
+    const input = preparationFor(post, targets);
+    if (!input) return false;
+    if (!publishing.start(input, () => undefined)) {
+      toast.error('Another post is still being prepared. Try again when it is done.');
+    }
+    return true;
+  };
 
   return (
     <>
@@ -210,15 +223,22 @@ export function PostsPage() {
                   onError: (error) => toast.error(errorMessage(error, 'The post could not be deleted.')),
                 })
               }
-              onRetry={(variantId) =>
+              onPrepare={() => prepare(post, post.variants)}
+              onRetry={(variantId) => {
+                const failed = post.variants.filter((variant) =>
+                  variantId
+                    ? variant.id === variantId
+                    : variant.status === 'failed' || variant.status === 'needs_review',
+                );
+                if (prepare(post, failed)) return;
                 retry.mutate(
                   { postId: post.id, variantIds: variantId ? [variantId] : undefined },
                   {
                     onSuccess: () => toast.success('Retrying that account only.'),
                     onError: (error) => toast.error(errorMessage(error, 'That retry did not start.')),
                   },
-                )
-              }
+                );
+              }}
               onCancel={() =>
                 cancel.mutate(post.id, {
                   onSuccess: () => toast.success('Cancelled. Nothing was published.'),
@@ -239,6 +259,7 @@ function PostRow({
   onDuplicate,
   onDelete,
   onRetry,
+  onPrepare,
   onCancel,
   busy,
 }: {
@@ -246,11 +267,15 @@ function PostRow({
   onDuplicate: () => void;
   onDelete: () => void;
   onRetry: (variantId?: string) => void;
+  onPrepare: () => void;
   onCancel: () => void;
   busy: boolean;
 }) {
   const targets = post.variants.filter((variant) => !variant.isOriginal);
   const scheduled = post.scheduledAt && IN_FLIGHT.has(post.status);
+  const waitingUnprepared = targets.some(
+    (variant) => variant.status === 'queued' && variant.needsPreparation,
+  );
   const failedTargets = targets.filter(
     (variant) => variant.status === 'failed' || variant.status === 'needs_review',
   );
@@ -285,6 +310,13 @@ function PostRow({
           </ul>
         ) : null}
 
+        {waitingUnprepared ? (
+          <p className="text-[12.5px] leading-snug text-[#6b5320]">
+            A file of this post has to be converted before it can go out. Kinsopa does that on your
+            device: prepare it before the scheduled time.
+          </p>
+        ) : null}
+
         <div className="flex flex-wrap items-center gap-2 border-t border-line pt-2.5">
           {post.status === 'draft' ? (
             <>
@@ -317,6 +349,17 @@ function PostRow({
               icon={<XCircle className="size-3.5" aria-hidden="true" />}
             >
               Cancel
+            </Button>
+          ) : null}
+
+          {waitingUnprepared ? (
+            <Button
+              size="sm"
+              onClick={onPrepare}
+              disabled={busy}
+              icon={<RefreshCw className="size-3.5" aria-hidden="true" />}
+            >
+              Prepare files
             </Button>
           ) : null}
 

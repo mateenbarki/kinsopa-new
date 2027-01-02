@@ -1,5 +1,8 @@
 # Media preparation in the browser
 
+**Every conversion happens on the user's device.** There is no server-side conversion and no fallback
+to one. The API stores files, checks them with `ffprobe` and publishes them.
+
 What happens between choosing a file and the publishing job, and where to change it. Storage and
 cleanup afterwards: [media-relay.md](./media-relay.md).
 
@@ -9,7 +12,7 @@ cleanup afterwards: [media-relay.md](./media-relay.md).
    through an object URL. Nothing is sent. "Save to drafts" keeps the files in this browser's
    IndexedDB; the server only learns their names.
 2. **Post / Schedule** starts a `PublishRun` (`web/src/lib/publishing/run.ts`):
-   plan → convert → upload → save the post → queue its jobs.
+   plan → convert → check the result → upload → save the post → queue its jobs.
 3. After that the server has everything. The page shows the post's own state from the API, also
    after a reload or on another device (`GET …/posts?status=active`).
 
@@ -46,11 +49,86 @@ of our own, and only `remux` and `transcode` load Mediabunny (`convertVideo.ts`)
 `@mediabunny/aac-encoder` is loaded only in a browser that cannot encode AAC itself. Results are
 written to the browser's private file system instead of memory and removed after the publish.
 
+Nothing is uploaded until every file is ready, and a converted file is read back and compared with
+what its destinations ask for first. An uploaded video original is compared once more with what
+`ffprobe` found in it; if it will not do after all, it is removed and converted.
+
+## Optional decoders
+
+Loaded by the worker at the moment a file needs one, never before. Sizes are of the production build,
+gzipped.
+
+| Module | For | Size |
+| --- | --- | --- |
+| `mediabunny` (with our conversion code) | any `remux` or `transcode`, MPEG-TS | 135 KB |
+| `@mediabunny/aac-encoder` | browsers that cannot encode AAC | 286 KB |
+| `libheif-js` | HEIC photos the browser cannot open | 519 KB |
+| `@hevcjs/mediabunny-plugin` | HEVC video the browser cannot decode | 192 KB |
+| `@mediabunny/prores` | ProRes video | 49 KB |
+| `@mediabunny/ac3` | Dolby (AC-3, E-AC-3) sound | 305 KB |
+
+FFmpeg.wasm was not added. Its core alone is 35 MB (12 MB gzipped), and it encodes H.264 in software;
+WebCodecs encodes in hardware where there is any. `libheif-js` is
+LGPL-3.0: it is served unmodified as its own file, and its licence has to be listed wherever the app
+lists third-party licences.
+
 ## When the browser cannot convert
 
-`capabilities.ts` asks WebCodecs first; the worker has the last word. The user is told what is missing
-and can let the server convert the original, if it is within `SERVER_RENDER_MAX_*`. An incompatible
-file is never uploaded without that answer.
+1. `capabilities.ts` asks WebCodecs, counting the decoders above. H.264 is tried as High, Main and
+   Baseline.
+2. The worker has the last word: it can find out more once it opens the file.
+3. Otherwise the run stops before any upload. The message names the file, the platform and what is
+   missing, and says which browser or format works. There is no button that sends the file anyway.
+
+If somebody skips the browser's checks, the API still refuses: `preparation_required`.
+
+## Stored files
+
+Posts from before this existed can hold files their platform would refuse. They are handled in
+`PublishRun` too:
+
+1. `GET …/media/:id/source` returns what `ffprobe` found and a signed link (one hour).
+2. The browser downloads the original to its private file system, converts it, checks it and uploads
+   the result as a file of its own.
+3. An old draft is published with the new file. For a post that was already sent, `PUT
+   …/posts/:id/targets/:variantId/media` replaces the file and keeps text and schedule.
+4. The original stays until the normal retention rules let it go.
+
+A scheduled post cannot convert anything by itself. The worker reads the files of waiting posts ahead
+of time (`inspectScheduledAssets`), and the Posts page then shows **Prepare files**. If nobody does
+that, the job fails with `preparation_required`, its files are kept for `MEDIA_FAILED_RETENTION_HOURS`,
+and **Retry** prepares them.
+
+## What has been tested, and what has not
+
+Tested on 2 January 2027 with generated test files of 2–4 seconds.
+
+| | Result |
+| --- | --- |
+| Chrome 159, Linux desktop | Whole app. All conversions below |
+| Firefox 162, Linux desktop | Conversions only, not the whole app. All worked |
+| WebKit 27.2, Linux (Playwright) | Conversions only. Pictures, HEIC, repackaging and sound worked. It has no H.264 encoder, so videos that need encoding were refused with the explanation. This is **not Safari** |
+| Safari on macOS and iOS | **Not tested** |
+| Chrome and others on Android | **Not tested** |
+| Real recordings from phones and cameras | **Not tested** |
+
+Files: VP9/Opus WebM, H.264 MKV, MPEG-TS, AC-3 in MKV and M2TS, ProRes MOV, 4K HEVC MOV, WebP, PNG,
+HEIC.
+
+Known limits:
+
+- **HDR.** A video that is published unchanged keeps its HDR. One that has to be encoded becomes
+  ordinary colour, mapped by the browser. HLG and PQ test patterns came out without clipping, but
+  darker in Chrome than in Firefox. Dolby Vision was not tested.
+- **HEIC.** One 8-bit picture was tested. Photos over 64 megapixels are refused. Live Photos lose
+  their motion, and HDR gain maps are ignored.
+- **HEVC without hardware support** is decoded in software: a 2-second 4K clip took 6 to 20 seconds
+  here. Long 4K recordings will be slow.
+- **Memory.** Without a private file system (some private windows) a conversion is held in memory and
+  refused above 150 MB.
+- **Not supported:** AVI, WMV, FLV and other containers; MPEG-2, MPEG-4 Part 2 (DivX, Xvid) and VC-1
+  video; DTS and TrueHD sound that has to be converted; camera RAW, TIFF, BMP and SVG pictures. The
+  user is told to export another format.
 
 ## Direct uploads to R2
 

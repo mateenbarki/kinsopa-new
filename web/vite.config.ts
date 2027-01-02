@@ -24,7 +24,16 @@ export default defineConfig({
   worker: { format: 'es' },
   // Only reached from the worker, on demand. Found at that moment, the dev server would
   // bundle them and reload the page in the middle of a publish.
-  optimizeDeps: { include: ['mediabunny', '@mediabunny/aac-encoder'] },
+  optimizeDeps: {
+    include: [
+      'mediabunny',
+      '@mediabunny/aac-encoder',
+      '@mediabunny/ac3',
+      '@mediabunny/prores',
+      '@hevcjs/mediabunny-plugin',
+      'libheif-js/libheif-wasm/libheif.js',
+    ],
+  },
   build: {
     outDir: 'dist',
     sourcemap: true,

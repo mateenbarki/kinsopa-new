@@ -2,8 +2,8 @@ name: API image
 
 # The production API image is built outside this repository's control (Northflank
 # builds `api/Dockerfile` from the repository root), so the image is built here
-# too and checked for the media binaries. A green run means the Dockerfile
-# produces an image that can inspect media; it does not mean a deployed
+# too and checked: it must contain ffprobe, which inspects uploads, and nothing that
+# converts media. A green run says that about the Dockerfile; it does not mean a deployed
 # container has been checked — see "Verifying the deployed image" in DEPLOY.md.
 
 on:
@@ -21,7 +21,7 @@ on:
 
 jobs:
   media-tools:
-    name: ffmpeg and ffprobe in the runtime stage
+    name: ffprobe, and no converter, in the runtime stage
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -29,5 +29,5 @@ jobs:
       - name: Build the production image (Dockerfile api/Dockerfile, context .)
         run: docker build -f api/Dockerfile -t kinsopa-api:ci .
 
-      - name: Verify the media binaries in the image
+      - name: Verify the media tools in the image
         run: sh api/scripts/verify-image-media-tools.sh kinsopa-api:ci

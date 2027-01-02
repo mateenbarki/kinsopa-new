@@ -20,14 +20,15 @@ const { env } = await import('../src/env.js');
 const { encodePartToken } = await import('../src/media/sign.js');
 const { originalObjectKey, setMediaStore } = await import('../src/media/storage.js');
 const { sweepTempMedia } = await import('../src/publish/media-lifecycle.js');
-const { enqueuePublish, saveTargets } = await import('../src/publish/engine.js');
+const { cleanupAssets, cleanupReport } = await import('../src/publish/media-cleanup.js');
+const { releaseVariantAssets } = await import('../src/publish/asset-retention.js');
+const { enqueuePublish, saveTargets, validateTargets } = await import('../src/publish/engine.js');
 const { deleteWorkspace } = await import('../src/services/workspaces.js');
 const { createPost, deletePost, duplicatePost, listPosts, updatePost } = await import(
   '../src/services/posts.js'
 );
 const {
   appendPart,
-  cleanupUnreferencedAssets,
   completeUpload,
   createUploadSession,
   deleteAsset,
@@ -153,6 +154,7 @@ beforeAll(async () => {
 beforeEach(() => {
   store = memoryMediaStore();
   setMediaStore(store);
+  env.MEDIA_CLEANUP_ENABLED = true;
 });
 
 afterAll(async () => {
@@ -172,7 +174,7 @@ describe('what keeps an uploaded file', () => {
       .set({ createdAt: ago(400 * DAY) })
       .where(eq(mediaAssets.id, photo.assetId));
 
-    await cleanupUnreferencedAssets();
+    await cleanupAssets();
     await sweepTempMedia();
     expect(await exists(photo.assetId)).toBe(true);
     expect(store.objects.has(photo.key)).toBe(true);
@@ -195,7 +197,7 @@ describe('what keeps an uploaded file', () => {
   it('is removed by the sweep once every post is done with it, whatever its age', async () => {
     const photo = await uploaded();
     await finish(await schedule(photo.assetId, new Date()), 'published');
-    await cleanupUnreferencedAssets();
+    await cleanupAssets();
     expect(await exists(photo.assetId)).toBe(false);
     expect(store.objects.has(photo.key)).toBe(false);
   });
@@ -204,11 +206,11 @@ describe('what keeps an uploaded file', () => {
     const photo = await uploaded();
     const postId = await schedule(photo.assetId, new Date());
     await finish(postId, 'failed');
-    await cleanupUnreferencedAssets();
+    await cleanupAssets();
     expect(await exists(photo.assetId)).toBe(true);
 
     await finish(postId, 'failed', ago((env.MEDIA_FAILED_RETENTION_HOURS + 1) * HOUR));
-    await cleanupUnreferencedAssets();
+    await cleanupAssets();
     expect(await exists(photo.assetId)).toBe(false);
   });
 
@@ -219,6 +221,111 @@ describe('what keeps an uploaded file', () => {
     await deletePost(workspaceId, first.id);
     expect(await exists(own.assetId)).toBe(false);
     expect(await exists(shared.assetId)).toBe(true);
+  });
+});
+
+describe('automatic cleanup', () => {
+  const inReport = async (assetId: string) =>
+    (await cleanupReport()).sample.find((file) => file.assetId === assetId)?.reason;
+
+  it('is off unless it is switched on', async () => {
+    const { execFileSync } = await import('node:child_process');
+    const childEnv = { ...process.env };
+    delete childEnv.MEDIA_CLEANUP_ENABLED;
+    const script = "import('./src/env.ts').then(({ env }) => console.log(env.MEDIA_CLEANUP_ENABLED))";
+    const out = execFileSync('node_modules/.bin/tsx', ['-e', script], { env: childEnv }).toString();
+    expect(out.trim()).toBe('false');
+  });
+
+  it('removes nothing while it is off, and reports exactly what it then removes', async () => {
+    env.MEDIA_CLEANUP_ENABLED = false;
+    const [done, unused, abandoned, waiting, fresh] = [
+      await uploaded(), await uploaded(), (await startUpload()).assetId, await uploaded(), await uploaded(),
+    ];
+    const postId = await schedule(done.assetId, new Date());
+    await finish(postId, 'published');
+    await schedule(waiting.assetId, new Date(Date.now() + 90 * DAY));
+    const old = ago((env.MEDIA_RETENTION_HOURS + 1) * HOUR);
+    for (const assetId of [unused.assetId, abandoned, waiting.assetId]) {
+      await db.update(mediaAssets).set({ createdAt: old }).where(eq(mediaAssets.id, assetId));
+    }
+
+    const [variant] = await db.select().from(postVariants).where(eq(postVariants.postId, postId));
+    await releaseVariantAssets(variant!.id);
+    expect(await cleanupAssets()).toBe(0);
+    await sweepTempMedia();
+    for (const photo of [done, unused, waiting, fresh]) {
+      expect(await exists(photo.assetId)).toBe(true);
+      expect(store.objects.has(photo.key)).toBe(true);
+    }
+    expect(store.deletes).toEqual([]);
+    expect(store.aborts).toEqual([]);
+
+    const report = await cleanupReport();
+    expect(report.cleanupEnabled).toBe(false);
+    expect(await inReport(done.assetId)).toBe('finished');
+    expect(await inReport(unused.assetId)).toBe('unused');
+    expect(await inReport(abandoned)).toBe('unfinished');
+    expect(await inReport(waiting.assetId)).toBeUndefined();
+    expect(await inReport(fresh.assetId)).toBeUndefined();
+    expect(report.removable.unused.bytes).toBeGreaterThanOrEqual(PNG.length);
+
+    env.MEDIA_CLEANUP_ENABLED = true;
+    await cleanupAssets();
+    for (const assetId of [done.assetId, unused.assetId, abandoned]) expect(await exists(assetId)).toBe(false);
+    for (const assetId of [waiting.assetId, fresh.assetId]) expect(await exists(assetId)).toBe(true);
+  });
+
+  it('still removes what the user deletes while it is off', async () => {
+    env.MEDIA_CLEANUP_ENABLED = false;
+    const [own, loose] = [await uploaded(), await uploaded()];
+    await deletePost(workspaceId, (await draftWith(own.assetId)).id);
+    await deleteAsset(workspaceId, loose.assetId);
+    expect(await exists(own.assetId)).toBe(false);
+    expect(await exists(loose.assetId)).toBe(false);
+  });
+
+  it('keeps the file of a target that is on its way, even when its job is not found', async () => {
+    const photo = await uploaded();
+    const postId = await schedule(photo.assetId, new Date());
+    await db.delete(publishJobs).where(eq(publishJobs.postId, postId));
+    await cleanupAssets();
+    expect(await exists(photo.assetId)).toBe(true);
+  });
+
+  it('leaves the files of a post that is deleted while a platform may be downloading them', async () => {
+    const photo = await uploaded();
+    const postId = await schedule(photo.assetId, new Date());
+    await db.update(publishJobs).set({ status: 'running' }).where(eq(publishJobs.postId, postId));
+    await deletePost(workspaceId, postId);
+    expect(await exists(photo.assetId)).toBe(true);
+    expect(store.objects.has(photo.key)).toBe(true);
+  });
+});
+
+describe("another workspace's file", () => {
+  it('cannot be attached to a post, so deleting that post cannot delete the file', async () => {
+    const own = workspaceId;
+    const [other] = await db
+      .insert(workspaces)
+      .values({ name: 'Neighbour', slug: `neighbour-${id}`, ownerUserId: userId })
+      .returning({ id: workspaces.id });
+    let theirs: { assetId: string; key: string };
+    try {
+      workspaceId = other!.id;
+      theirs = await uploaded();
+    } finally {
+      workspaceId = own;
+    }
+    const post = await draftWith();
+    const input = { workspaceId, postType: 'image' as const, targets: [target([theirs.assetId])] };
+    expect((await validateTargets(input))[0]!.issues[0]!.message).toContain('no longer available');
+    await expect(
+      saveTargets({ ...input, postId: post.id, body: 'Hello', hashtags: [] }),
+    ).rejects.toMatchObject({ statusCode: 400 });
+    await deletePost(workspaceId, post.id);
+    expect(await exists(theirs.assetId)).toBe(true);
+    await deleteWorkspace(other!.id);
   });
 });
 
@@ -339,12 +446,12 @@ describe('an interrupted upload', () => {
     store.abortMultipartUpload = async () => {
       throw new Error('R2 is unreachable');
     };
-    await cleanupUnreferencedAssets();
+    await cleanupAssets();
     expect(await exists(rejected.assetId)).toBe(false);
     expect(await exists(abandoned.assetId)).toBe(true);
 
     store.abortMultipartUpload = abort;
-    await cleanupUnreferencedAssets();
+    await cleanupAssets();
     expect(await exists(abandoned.assetId)).toBe(false);
     expect(store.uploads.size).toBe(0);
   });

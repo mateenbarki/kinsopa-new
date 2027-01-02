@@ -85,6 +85,7 @@ export const variant = (
   errorMessage: null,
   statusDetail: null,
   attempts: 0,
+  needsPreparation: false,
   ...overrides,
 });
 

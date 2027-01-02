@@ -19,7 +19,6 @@ import {
   profileKey,
   readImageHeader,
   readVideoHeader,
-  serverSupport,
   type MediaFacts,
   type PlatformKey,
   type VideoProfile,
@@ -331,7 +330,6 @@ describe('who can do the conversion', () => {
   const webm = video({ mimeType: 'video/webm', videoCodec: 'vp9', audioCodec: 'opus' });
   const transcode = plan(webm, 'instagram', 'video').profile!;
   const able = { worker: true, encodeH264: true, encodeAac: true, decodeVideo: ['h264', 'vp9'] };
-  const limits = { maxBytes: 250 * MB, maxDurationSec: 600, maxEdge: 2560 };
 
   it('needs a worker, the source decoder and both encoders', () => {
     expect(localSupport(transcode, webm, able)).toEqual({ supported: true });
@@ -349,13 +347,6 @@ describe('who can do the conversion', () => {
     const profile = plan(video({ indexFirst: false }), 'instagram', 'video').profile!;
     const none = { worker: true, encodeH264: false, encodeAac: false, decodeVideo: [] };
     expect(localSupport(profile, video(), none).supported).toBe(true);
-  });
-
-  it('keeps the server fallback to what a small container can encode', () => {
-    expect(serverSupport(transcode, webm, limits).supported).toBe(true);
-    expect(serverSupport(transcode, { ...webm, width: 3840 }, limits).supported).toBe(false);
-    expect(serverSupport(transcode, { ...webm, durationSec: 900 }, limits).supported).toBe(false);
-    expect(serverSupport(transcode, { ...webm, sizeBytes: 300 * MB }, limits).supported).toBe(false);
   });
 });
 

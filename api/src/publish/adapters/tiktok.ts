@@ -21,7 +21,7 @@ import {
 /**
  * TikTok Content Posting API.
  *
- * Two things make this adapter different from the Meta ones:
+ * Three things make this adapter different from the Meta ones:
  *
  * - **Privacy is never guessed.** TikTok requires an explicit privacy level, and
  *   an unaudited app may only post to `SELF_ONLY`. The level the user chose is
@@ -30,6 +30,11 @@ import {
  * - **The creator's own limits are read first.** `creator_info` carries the
  *   account's maximum video length and which privacy options exist, so a clip
  *   that is too long fails before a byte is uploaded.
+ *
+ * - **Photos are pulled, not pushed.** TikTok downloads them itself, over HTTPS, without
+ *   following redirects, and only from a domain this app has verified in its developer
+ *   console. `photo.url` is therefore a link to this API (`/v1/media/relay/…`), never to
+ *   the bucket.
  *
  * No watermark is ever added: TikTok's own watermark is applied by TikTok.
  */
@@ -51,7 +56,9 @@ const PRIVACY_REQUIRED_MESSAGE = 'Choose who can see this TikTok post before pub
 const UNAUDITED_MESSAGE =
   'TikTok only allows private posts (Only me) until TikTok approves Kinsopa. Choose "Only me" to publish, or wait for approval.';
 const DOMAIN_MESSAGE =
-  'TikTok must verify the image domain before it will pull photos from it. Add this domain in the TikTok developer console, then try again.';
+  'TikTok will not fetch photos from Kinsopa until its domain is verified in the TikTok developer console. Nothing was posted.';
+const RELAY_NOT_PUBLIC_MESSAGE =
+  'TikTok can only fetch photos over public HTTPS, and this server has no such address.';
 const UNCONFIRMED_MESSAGE =
   'TikTok did not confirm the publish. Kinsopa will check before trying again.';
 
@@ -327,6 +334,9 @@ async function publishPhotos(
 ): Promise<AdapterResult> {
   const photos = ctx.media.filter((item) => item.kind === 'image');
   if (photos.length === 0) return failure('missing_media', MISSING_MEDIA_MESSAGE, false);
+  if (photos.some((photo) => !photo.url.startsWith('https://'))) {
+    return failure('media_relay_not_public', RELAY_NOT_PUBLIC_MESSAGE, false);
+  }
 
   const init = await tiktokRequest({
     url: `${API_URL}/post/publish/content/init/`,

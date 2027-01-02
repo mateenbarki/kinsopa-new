@@ -3,7 +3,7 @@
 Kinsopa keeps a post's media only while a post needs it. A picked file stays in the browser
 until the user posts or schedules. Then the browser converts what a platform cannot take, uploads
 only the finished files into a private Cloudflare R2 bucket, the providers download them through
-presigned links, and they are deleted once no post needs them any more. There is no public media
+presigned links, and they can be deleted once no post needs them any more. There is no public media
 URL and no media library the user browses.
 
 How a file is prepared and published: [media-preparation.md](./media-preparation.md).
@@ -17,19 +17,20 @@ Cloudflare setup, bucket rules and environment variables: [r2-media-storage.md](
 | Piece | Where |
 | --- | --- |
 | `media_assets` | `api/src/db/schema.ts` — one row per upload; `storage_key` is the object in the bucket (`media/workspaces/<ws>/assets/<id>/original`) |
-| `media_renders` | the render cache: one row per (asset, render shape) with the object key, bytes and dimensions |
-| `media_objects` | the temporary object registry: key, workspace, post, producing job, deletion state, attempt count, `expires_at` |
+| `media_renders` | copies earlier versions converted on the server. Unused; nothing is added |
+| `media_objects` | deletions that are owed, and old temporary copies: key, workspace, post, deletion state, attempt count, `expires_at` |
 | `media_object_refs` | one row per publishing destination that still needs an object (`held`) or is finished with it (`released`) |
 | `temp_uploads` | legacy part-upload bookkeeping, unused |
 | Storage driver | `api/src/media/storage.ts` (keys + backend), `api/src/media/r2.ts` (S3 commands) |
 | Lifecycle | `api/src/publish/media-lifecycle.ts` — holds on temporary copies, the sweep, deletions and their retries |
 | Retention | `api/src/publish/asset-retention.ts` — whether any post still needs an uploaded file |
-| Env | `R2_*`, `MEDIA_SIGNED_URL_TTL_SECONDS`, `R2_TEMP_RETENTION_HOURS`, `R2_DELETE_MAX_ATTEMPTS`, `MEDIA_TMP_DIR`, `MAX_UPLOAD_MB`, `UPLOAD_PART_MB`, `MEDIA_RETENTION_HOURS`, `MEDIA_FAILED_RETENTION_HOURS`, `SERVER_RENDER_MAX_*` |
+| Automatic cleanup and its dry run | `api/src/publish/media-cleanup.ts`, `GET /v1/admin/media-cleanup` |
+| Env | `R2_*`, `MEDIA_SIGNED_URL_TTL_SECONDS`, `R2_TEMP_RETENTION_HOURS`, `R2_DELETE_MAX_ATTEMPTS`, `MEDIA_TMP_DIR`, `MAX_UPLOAD_MB`, `UPLOAD_PART_MB`, `MEDIA_RETENTION_HOURS`, `MEDIA_FAILED_RETENTION_HOURS`, `MEDIA_CLEANUP_ENABLED` |
 | Media rules per platform | `PLATFORM_CAPABILITIES[key].media` (counts, MIME types, byte limits, aspect, duration, `requiresJpeg`) |
 | Which rule applies per post type | `mediaRuleFor()` in `shared/src/postRules.ts` |
 | Validation | `checkTarget()` in `shared/src/postRules.ts` — the composer and the API call the same function |
-| Upload routes | `api/src/routes/media.ts` — `POST /v1/workspaces/:workspaceId/media` (signed part session), `PUT /v1/media/part?assetId&part&exp&sig` (raw bytes, one part), `POST /v1/workspaces/:workspaceId/media/:mediaId/complete`, `GET /v1/workspaces/:workspaceId/media`, `DELETE …/:mediaId`, `GET …/media/limits`, `GET …/:mediaId/upload` (the missing parts of an interrupted upload), and `GET /v1/media/:assetId` (the preview link) |
-| Probe / render | `api/src/media/probe.ts` (ffprobe), `api/src/media/process.ts` (ffmpeg, the exceptional fallback) |
+| Upload routes | `api/src/routes/media.ts` — `POST /v1/workspaces/:workspaceId/media` (signed part session), `PUT /v1/media/part?assetId&part&exp&sig` (raw bytes, one part), `POST /v1/workspaces/:workspaceId/media/:mediaId/complete`, `GET /v1/workspaces/:workspaceId/media`, `DELETE …/:mediaId`, `GET …/media/limits`, `GET …/:mediaId/upload` (the missing parts of an interrupted upload), `GET …/:mediaId/source` (a stored file to convert in the browser), `GET /v1/media/:assetId` (the app's own links) and `GET /v1/media/relay/:workspaceId/:assetId` (photos for TikTok) |
+| Probe | `api/src/media/probe.ts` (ffprobe). Nothing converts |
 | Publish-time preparation | `api/src/publish/media.ts` — asks the media service for the file this destination needs |
 | Preview links | `api/src/media/sign.ts` (HMAC-SHA256 over asset, variant and expiry) |
 
@@ -65,7 +66,7 @@ catches the ones a crashed instance never aborted).
 | --- | --- | --- |
 | Facebook Pages | Image by URL; video by direct upload (`localFile()` → multipart) | yes |
 | Instagram | **Needs a public HTTPS URL** — the presigned link | yes |
-| TikTok | Video by direct upload (`localFile()`), photos by URL | yes |
+| TikTok | Video by direct upload (`localFile()`), photos by URL, from the API's own domain: [tiktok.md](./platforms/tiktok.md#6-publishing-photos) | yes |
 | Threads | URL | adapter not built yet |
 | LinkedIn | Register upload → PUT bytes | adapter not built yet |
 | YouTube | Resumable upload, streamed from disk | adapter not built yet |
@@ -80,18 +81,23 @@ attempt ends.
 
 ## 4. Conversion
 
-`planMedia()` in `shared/src/media/plan.ts` decides, from the facts of a file, whether one platform
-can publish it unchanged and otherwise what exactly has to be made of it. The browser asks it before
-uploading; `renderAssetFor()` asks it again at publish time, on what `ffprobe` read from the stored
-file. Normally the answer is "unchanged" and the provider gets a link to the upload itself.
-
-If it is not, the API converts the file with ffmpeg. That is the exception: a browser without the
-needed codec whose user agreed to it, or a post prepared before the browser did this. Such a copy
-lives under `tmp/`, is keyed by its conversion (`profileKey()`) rather than by platform, and is
-shared by every destination that needs the same one. Encoding is limited by `SERVER_RENDER_MAX_*`,
-runs on two threads and is the process the kernel stops first if the container runs out of memory.
+The browser converts; the API does not. `planMedia()` in `shared/src/media/plan.ts` decides, from the
+facts of a file, whether one platform can publish it unchanged. The browser asks it before uploading.
+`publishableAsset()` asks it again at publish time, on what `ffprobe` read from the stored bytes, and
+fails the job with `preparation_required` when the answer is "convert".
 
 ## 5. Cleanup
+
+Files are deleted automatically only when `MEDIA_CLEANUP_ENABLED=1`. **The default is off.** Turn it on
+after reading the dry run: see `DEPLOY.md`, "Automatic media cleanup".
+
+Independent of that switch:
+
+- deleting a post, a file, a workspace or an account deletes its files, and a deletion R2 did not
+  answer is asked again;
+- an upload that fails its check is removed at once;
+- old temporary copies under `tmp/` are removed as before, because the bucket's own rule removes them
+  after a day anyway.
 
 ### Uploaded files (`media/`)
 
@@ -102,16 +108,21 @@ runs on two threads and is the process the kernel stops first if the container r
 - a destination that failed or needs a look, for `MEDIA_FAILED_RETENTION_HOURS` (7 days), so it can
   be retried by hand.
 
-It is asked after every finished job and by the sweep. As soon as the answer is no, the row is
+It is also kept while a destination's status says it is queued, publishing or processing, even if its
+job cannot be found. With cleanup on, it is asked after every finished job and by the sweep. As soon
+as the answer is no, the row is
 deleted and the object's deletion is queued in the same transaction, so a bucket that does not
 answer is asked again until it does. Saving, publishing and retrying a post lock the rows of its
 files first, so a file can never be deleted while a post is being attached to it. A file no post ever
 pointed at goes after `MEDIA_RETENTION_HOURS`. Deleting a post, a workspace or an account releases
 its files too. "Use again" on a published post copies the text only: its files are gone.
 
+A post that is deleted while a platform may be downloading its files leaves them to the sweep. A file
+of another workspace cannot be attached to a post, so it cannot be deleted through one.
+
 ### Temporary copies (`tmp/`)
 
-Each publishing job holds a reference to every copy it needs. The object is deleted only when
+Only for copies earlier versions converted on the server. Each publishing job holds a reference to every copy it needs. The object is deleted only when
 **no destination still holds it**:
 
 1. A confirmed publish, a terminal failure, or a cancellation releases that job's holds.
@@ -135,16 +146,19 @@ process died in the middle of them to a person after an hour, so they cannot hol
 - The bucket is private. Platforms and previews only ever see presigned links or the API's own
   signed route; neither is stored in the database.
 - Keys embed the workspace id and are never accepted from a client. Every asset lookup is scoped
-  to the caller's workspace (`getAssetRow`, `renderAssetFor`), so another workspace's id is a 404.
+  to the caller's workspace (`getAssetRow`, `publishableAsset`), so another workspace's id is a 404.
 - R2 credentials live only in the API's environment and are never logged; a storage failure
   reports "could not be stored", not the S3 error.
-- Preview links expire in 15 minutes; provider links in six hours.
+- Preview links expire in 15 minutes, links to convert a stored file in an hour, provider links and the
+  TikTok relay in six hours.
 
 ## 7. Tests
 
 - `api/test/media-plan.test.ts` — the planner, and the header readers against ffprobe on real files.
 - `api/test/asset-retention.test.ts` — what keeps a file, failed deletions, interrupted uploads.
-- `api/test/media-storage.test.ts` — the S3 commands, pass-through, shared copies, the `tmp/` window.
+- `api/test/media-storage.test.ts` — the S3 commands, pass-through, refusals, the `tmp/` window.
+- `api/test/no-server-conversion.test.ts` — records every process the API starts.
+- `api/test/media-relay.test.ts` — the TikTok relay over a real socket.
 - `api/test/publish-engine.test.ts` (`publishing media`) — several destinations, partial failures,
   retries and scheduled posts that share a file.
 - `web/test/` — local selection, the order of a publish, conversion, uploads and progress.

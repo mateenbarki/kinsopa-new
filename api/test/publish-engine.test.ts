@@ -11,7 +11,7 @@
  */
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { mkdtemp, readFile, rm, stat } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
@@ -30,12 +30,13 @@ import {
   users,
   workspaces,
 } from '../src/db/schema.js';
+import { env } from '../src/env.js';
 import { originalObjectKey, setMediaStore } from '../src/media/storage.js';
 import { memoryMediaStore } from './helpers/memory-media-store.js';
 import { open, seal } from '../src/lib/crypto.js';
 import { adapterFor } from '../src/publish/adapters/index.js';
 import { tiktokChunkPlan } from '../src/publish/adapters/tiktok.js';
-import type { PublishContext } from '../src/publish/adapters/types.js';
+import type { PreparedMedia, PublishContext } from '../src/publish/adapters/types.js';
 import {
   adapterOptions,
   backoffMsFor,
@@ -634,6 +635,7 @@ describe('publishing media', () => {
 
   beforeAll(async () => {
     setMediaStore(store);
+    env.MEDIA_CLEANUP_ENABLED = true;
 
     dir = await mkdtemp(path.join(tmpdir(), 'kinsopa-publish-media-'));
     jpeg = path.join(dir, 'photo.jpg');
@@ -653,6 +655,7 @@ describe('publishing media', () => {
 
   afterAll(async () => {
     setMediaStore(null);
+    env.MEDIA_CLEANUP_ENABLED = false;
     await db.delete(mediaObjects).where(eq(mediaObjects.workspaceId, state.workspaceId));
     if (dir) await rm(dir, { recursive: true, force: true });
   });
@@ -952,6 +955,120 @@ describe('asking Facebook about a video', () => {
       state: 'published',
       remoteUrl: 'https://fb.test/1',
     });
+  });
+});
+
+describe('a Facebook Reel', () => {
+  const GRAPH = 'https://graph.facebook.com/v23.0';
+  const UPLOAD = 'https://rupload.facebook.com/video-upload/v23.0/video-9';
+  let dir = '';
+  let file = '';
+  beforeAll(async () => {
+    dir = await mkdtemp(path.join(tmpdir(), 'kinsopa-reel-'));
+    file = path.join(dir, 'reel.mp4');
+    await writeFile(file, 'the whole reel');
+  });
+  afterAll(() => rm(dir, { recursive: true, force: true }));
+
+  const live = {
+    status: {
+      video_status: 'ready',
+      uploading_phase: { status: 'complete' },
+      processing_phase: { status: 'complete' },
+      publishing_phase: { status: 'complete', publish_status: 'published' },
+    },
+    permalink_url: 'https://facebook.test/reel/9',
+  };
+  const context = (postType: 'video' | 'story' = 'video'): PublishContext => {
+    const media: PreparedMedia = {
+      kind: 'video', url: 'https://r2.example/reel', localFile: async () => file, mime: 'video/mp4',
+      width: 1080, height: 1920, durationSec: 20, sizeBytes: 14,
+    };
+    return {
+      account: { id: 'a', platform: 'facebook', externalId: 'page-1', displayName: 'Page' },
+      token: 'page-token',
+      bundle: { accessToken: 'page-token', expiresAt: null },
+      postType, caption: 'A reel', hashtags: [], media: [media], options: {},
+      log: { info: () => undefined, warn: () => undefined },
+    } as unknown as PublishContext;
+  };
+  /** Answers each phase, and records what really went over the wire for it. */
+  function facebook(answers: { upload?: () => Response; status?: unknown } = {}) {
+    const calls: { method: string; url: string; headers: Headers; body: string }[] = [];
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init: RequestInit) => {
+      const request = new Request(url, init);
+      const body = request.method === 'GET' ? '' : await request.text();
+      calls.push({ method: request.method, url: url.split('?')[0]!, headers: request.headers, body });
+      if (url.startsWith(UPLOAD)) return answers.upload?.() ?? jsonResponse({ success: true });
+      if (request.method === 'GET') return jsonResponse(answers.status ?? live);
+      if (body.includes('upload_phase=start')) return jsonResponse({ video_id: 'video-9', upload_url: UPLOAD });
+      return jsonResponse({ success: true });
+    }));
+    return calls;
+  }
+  const publish = (postType?: 'video' | 'story') => adapterFor('facebook')!.publish(context(postType));
+  const check = () => adapterFor('facebook')!.checkStatus!(context(), 'video-9');
+
+  it.each([['video', 'video_reels'], ['story', 'video_stories']] as const)(
+    'uses the documented method for every phase of a %s',
+    async (postType, edge) => {
+      const calls = facebook();
+      expect(await publish(postType)).toMatchObject({ state: 'published', containerId: 'video-9' });
+      expect(calls.map((call) => `${call.method} ${call.url}`)).toEqual([
+        `POST ${GRAPH}/page-1/${edge}`,
+        `POST ${UPLOAD}`,
+        `POST ${GRAPH}/page-1/${edge}`,
+        `GET ${GRAPH}/video-9`,
+      ]);
+      const [, upload, finish] = calls;
+      expect(upload!.body).toBe('the whole reel');
+      expect(Object.fromEntries(upload!.headers)).toMatchObject({
+        authorization: 'OAuth page-token',
+        offset: '0',
+        file_size: '14',
+        'content-type': 'application/octet-stream',
+      });
+      const form = new URLSearchParams(finish!.body);
+      expect(form.get('upload_phase')).toBe('finish');
+      expect(form.get('video_id')).toBe('video-9');
+      expect(form.get('video_state')).toBe('PUBLISHED');
+    },
+  );
+
+  it('is not published when the upload is refused', async () => {
+    const calls = facebook({
+      upload: () => jsonResponse({ debug_info: { type: 'OffsetInvalidError' } }, 400),
+    });
+    expect(await publish()).toMatchObject({ state: 'failed' });
+    expect(calls).toHaveLength(2);
+  });
+
+  it('is only live once Facebook says it is published, not when it has a link', async () => {
+    facebook({
+      status: {
+        ...live,
+        status: { ...live.status, publishing_phase: { status: 'in_progress', publish_status: 'not_published' } },
+      },
+    });
+    expect((await check()).state).toBe('processing');
+    facebook();
+    expect(await check()).toMatchObject({ state: 'published', remoteUrl: 'https://facebook.test/reel/9' });
+  });
+
+  it('fails with the reason of the phase that failed, while the video still reads as processing', async () => {
+    facebook({
+      status: {
+        status: {
+          video_status: 'processing',
+          uploading_phase: { status: 'complete' },
+          processing_phase: { status: 'not_started', error: { message: 'Resolution too low.' } },
+          publishing_phase: { status: 'not_started' },
+        },
+      },
+    });
+    const result = await check();
+    expect(result.state).toBe('failed');
+    expect(result.errorMessage).toContain('Resolution too low.');
   });
 });
 

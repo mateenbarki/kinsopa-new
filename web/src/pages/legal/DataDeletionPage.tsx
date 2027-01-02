@@ -6,7 +6,7 @@ export function DataDeletionPage() {
   const { isSignedIn } = useAuthState();
 
   return (
-    <LegalLayout title="Data deletion" updated="30 December 2026">
+    <LegalLayout title="Data deletion" updated="2 January 2027">
       <p>
         This page explains exactly what Kinsopa stores, what it never stores, and how to remove it. It
         also covers the deletion callbacks social platforms use to notify us that you removed our app.
@@ -16,7 +16,8 @@ export function DataDeletionPage() {
         <ul className="list-disc space-y-2 pl-5">
           <li>
             <strong className="font-medium text-ink">One post</strong> — open Posts, choose the draft and
-            delete it. Its per-platform versions go with it.
+            delete it. Its per-platform versions go with it, and so do its uploaded files unless
+            another post uses them.
           </li>
           <li>
             <strong className="font-medium text-ink">A connection</strong> — open Connections and
@@ -26,7 +27,7 @@ export function DataDeletionPage() {
           <li>
             <strong className="font-medium text-ink">A whole workspace</strong> — Settings → Workspace →
             Delete workspace. This removes its posts, connections, encrypted tokens, invitations and
-            memberships.
+            memberships, and queues its stored media files for deletion.
           </li>
           <li>
             <strong className="font-medium text-ink">Your account</strong> — Settings → Delete account
@@ -43,12 +44,27 @@ export function DataDeletionPage() {
         </p>
       </LegalSection>
 
-      <LegalSection title="Media is already gone">
-        <p>
-          A file you upload exists on temporary disk only while
-          it is being delivered to the platforms you selected, then it is deleted. Anything left over is
-          removed after two hours, and a startup sweep clears orphans left by a restart.
-        </p>
+      <LegalSection title="Your media files">
+        <ul className="list-disc space-y-2 pl-5">
+          <li>
+            Files you select stay in your browser until you click Post or Schedule. To remove the files
+            of a draft, delete the draft in the browser you saved it in, or clear that browser’s data.
+          </li>
+          <li>
+            After you click Post or Schedule, the final files are in private temporary storage. They stay
+            there while a scheduled post waits for its time and while publishing, platform processing or
+            retries still need them.
+          </li>
+          <li>
+            If publishing fails, the files are kept for about 7 days after the failure so you can try
+            again.
+          </li>
+          <li>
+            Once no post needs a file, it becomes eligible for automatic deletion. Deletion is not
+            instant: retries or the cleanup process can delay it. To have it done sooner, write to us
+            using the address below.
+          </li>
+        </ul>
       </LegalSection>
 
       <LegalSection title="What deletion does not reach">

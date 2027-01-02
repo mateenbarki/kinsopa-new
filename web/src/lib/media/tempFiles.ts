@@ -1,6 +1,6 @@
 /**
- * Converted videos waiting to be uploaded, in the browser's private file system.
- * They belong to one publish and are removed with it; files a closed tab left behind
+ * Videos on their way through a conversion, in the browser's private file system. They
+ * belong to one publish and are removed with it; files a closed tab left behind
  * are removed the next time a video is converted.
  */
 export const TEMP_DIRECTORY = 'kinsopa-converted';
@@ -12,6 +12,12 @@ let counter = 0;
 export function tempFileName(): string {
   counter += 1;
   return `${Date.now()}-${counter}-${Math.random().toString(36).slice(2, 8)}.mp4`;
+}
+
+/** Where they are kept, made when it is not there yet. Throws without a file system. */
+export async function temporaryDirectory(): Promise<FileSystemDirectoryHandle> {
+  const root = await navigator.storage.getDirectory();
+  return root.getDirectoryHandle(TEMP_DIRECTORY, { create: true });
 }
 
 async function directory(): Promise<FileSystemDirectoryHandle | null> {

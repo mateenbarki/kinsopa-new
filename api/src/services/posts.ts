@@ -1,4 +1,9 @@
 import { and, desc, eq, ilike, inArray, isNull, lt, or, sql, type SQL } from 'drizzle-orm';
+import {
+  isPostTypeKey,
+  planMedia,
+  type PlatformKey,
+} from '@kinsopa/shared';
 import type {
   LocalMediaNote,
   MediaItem,
@@ -12,6 +17,7 @@ import { db } from '../db/client.js';
 import { mediaAssets, postVariants, posts, publishJobs, socialAccounts } from '../db/schema.js';
 import { badRequest, notFound } from '../lib/errors.js';
 import { mediaPublicUrl } from '../media/sign.js';
+import { mediaFactsFor } from './media.js';
 import { assetIdsOf, lockAssets, releaseAssets } from '../publish/asset-retention.js';
 
 const PUBLISHED_STATUSES = ['published', 'partially_published'] as const;
@@ -56,6 +62,7 @@ function toVariantDTO(
   row: typeof postVariants.$inferSelect,
   accounts: Map<string, AccountLookup>,
   attempts: Map<string, number>,
+  unprepared: Set<string>,
 ): PostVariantDTO {
   const account = row.socialAccountId ? accounts.get(row.socialAccountId) : undefined;
   return {
@@ -78,6 +85,7 @@ function toVariantDTO(
     errorMessage: row.errorMessage,
     statusDetail: statusDetailFor(row),
     attempts: attempts.get(row.id) ?? 0,
+    needsPreparation: unprepared.has(row.id),
   };
 }
 
@@ -98,6 +106,7 @@ function toPostDTO(
   variants: (typeof postVariants.$inferSelect)[],
   accounts: Map<string, AccountLookup>,
   attempts: Map<string, number>,
+  unprepared: Set<string>,
 ): PostDTO {
   return {
     id: row.id,
@@ -111,7 +120,7 @@ function toPostDTO(
     publishedAt: row.publishedAt?.toISOString() ?? null,
     scheduledAt: row.scheduledAt?.toISOString() ?? null,
     timeZone: row.timeZone,
-    variants: variants.map((variant) => toVariantDTO(variant, accounts, attempts)),
+    variants: variants.map((variant) => toVariantDTO(variant, accounts, attempts, unprepared)),
     localMedia: localMediaOfRow(variants),
   };
 }
@@ -158,6 +167,38 @@ async function loadAttemptCounts(
     .from(publishJobs)
     .where(inArray(publishJobs.variantId, ids));
   return new Map(rows.map((row) => [row.variantId, row.attempts]));
+}
+
+/**
+ * The waiting or failed targets whose stored files their platform would refuse: posts
+ * from before the browser prepared everything. Judged by what is recorded about the
+ * files; publishing itself looks at the files again.
+ */
+async function loadUnprepared(
+  workspaceId: string,
+  variants: (typeof postVariants.$inferSelect)[],
+  accounts: Map<string, AccountLookup>,
+): Promise<Set<string>> {
+  const waiting = variants.filter(
+    (variant) =>
+      variant.status === 'queued' || variant.status === 'failed' || variant.status === 'needs_review',
+  );
+  const facts = await mediaFactsFor(
+    workspaceId,
+    waiting.flatMap((variant) => assetIdsOf(variant.media)),
+  );
+  const needsConversion = (variant: (typeof waiting)[number]): boolean => {
+    const platform = accounts.get(variant.socialAccountId ?? '')?.platform as PlatformKey | undefined;
+    const postType = (variant.options as Record<string, unknown> | null)?.postType;
+    if (!platform || !isPostTypeKey(postType)) return false;
+    return (variant.media as MediaItem[]).some((item) => {
+      const known = facts.get(item.assetId ?? '');
+      if (!known) return false;
+      const fit = item.fit ?? null;
+      return planMedia({ facts: { ...known, fit }, platform, postType }).action === 'convert';
+    });
+  };
+  return new Set(waiting.filter(needsConversion).map((variant) => variant.id));
 }
 
 export interface ListPostsFilters {
@@ -247,9 +288,10 @@ export async function listPosts(workspaceId: string, filters: ListPostsFilters) 
   }
   const accounts = await loadAccountLookup(variants);
   const attempts = await loadAttemptCounts(variants);
+  const unprepared = await loadUnprepared(workspaceId, variants, accounts);
 
   return {
-    posts: page.map((row) => toPostDTO(row, grouped.get(row.id) ?? [], accounts, attempts)),
+    posts: page.map((row) => toPostDTO(row, grouped.get(row.id) ?? [], accounts, attempts, unprepared)),
     nextCursor: hasMore ? page[page.length - 1]!.createdAt.toISOString() : null,
   };
 }
@@ -268,11 +310,13 @@ export async function getPost(workspaceId: string, postId: string): Promise<Post
     .from(postVariants)
     .where(eq(postVariants.postId, post.id));
 
+  const accounts = await loadAccountLookup(variants);
   return toPostDTO(
     post,
     variants,
-    await loadAccountLookup(variants),
+    accounts,
     await loadAttemptCounts(variants),
+    await loadUnprepared(workspaceId, variants, accounts),
   );
 }
 
@@ -628,11 +672,19 @@ export async function deletePost(workspaceId: string, postId: string): Promise<v
     .select({ media: postVariants.media })
     .from(postVariants)
     .where(eq(postVariants.postId, postId));
+  const [running] = await db
+    .select({ id: publishJobs.id })
+    .from(publishJobs)
+    .where(and(eq(publishJobs.postId, postId), eq(publishJobs.status, 'running')))
+    .limit(1);
   const deleted = await db
     .delete(posts)
     .where(and(eq(posts.id, postId), eq(posts.workspaceId, workspaceId)))
     .returning({ id: posts.id });
   if (deleted.length === 0) throw notFound('Post not found.');
+
+  // A platform may be downloading them at this moment: they are left to the cleanup.
+  if (running) return;
 
   // Its files go with it, unless another post uses them. The post is gone either
   // way: a bucket that does not answer is the sweep's problem, not the user's.

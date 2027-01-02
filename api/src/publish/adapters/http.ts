@@ -232,7 +232,8 @@ export function tiktokRequest(
 /** Sends raw bytes to a provider-issued upload URL (Facebook reels, TikTok chunks). */
 export async function uploadBody(input: {
   url: string;
-  method?: 'PUT' | 'POST';
+  /** The platforms differ: Facebook documents POST, TikTok PUT. */
+  method: 'PUT' | 'POST';
   headers?: Record<string, string>;
   body: RequestBody;
   timeoutMs?: number;
@@ -240,7 +241,7 @@ export async function uploadBody(input: {
 }): Promise<ProviderResult> {
   return providerRequest({
     url: input.url,
-    method: input.method ?? 'PUT',
+    method: input.method,
     headers: input.headers,
     body: input.body,
     timeoutMs: input.timeoutMs ?? 5 * 60_000,

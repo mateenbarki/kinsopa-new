@@ -109,12 +109,14 @@ const envSchema = z.object({
   MEDIA_FAILED_RETENTION_HOURS: z.coerce.number().int().min(1).max(8760).default(168),
 
   /**
-   * Limits of the exceptional server-side video conversion. The browser converts
-   * what a platform needs; these keep the fallback inside a 512 MB container.
+   * Lets the API delete uploaded files no post needs any more, by itself. Off by default,
+   * because it cannot be undone: read the report at `GET /v1/admin/media-cleanup` first.
+   * Deleting a post, a file, a workspace or an account removes its files either way.
    */
-  SERVER_RENDER_MAX_MB: z.coerce.number().int().min(1).max(2048).default(250),
-  SERVER_RENDER_MAX_SECONDS: z.coerce.number().int().min(1).max(7200).default(600),
-  SERVER_RENDER_MAX_EDGE: z.coerce.number().int().min(480).max(8192).default(1920),
+  MEDIA_CLEANUP_ENABLED: z
+    .enum(['0', '1'])
+    .default('0')
+    .transform((value) => value === '1'),
 
   /**
    * Starts the in-process worker: publish jobs, provider polling and the media

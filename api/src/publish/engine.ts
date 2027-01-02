@@ -19,12 +19,13 @@ import {
   publishJobs,
   socialAccounts,
 } from '../db/schema.js';
-import { ApiError, badRequest, notFound } from '../lib/errors.js';
+import { ApiError, badRequest, conflict, notFound } from '../lib/errors.js';
 import { ReconnectNeededError, accessTokenFor, markReconnectNeeded } from '../services/tokens.js';
 import { scrub } from './adapters/http.js';
 import { adapterFor } from './adapters/index.js';
 import type { AdapterResult, PublishContext, PublishLogger } from './adapters/types.js';
-import { mediaFactsForAssets, prepareMedia } from './media.js';
+import { preparationMessage, verifiedFactsFor } from '../services/media.js';
+import { prepareMedia } from './media.js';
 import { assetIdsOf, lockAssets, releaseVariantAssets } from './asset-retention.js';
 import { releaseJobObjects } from './media-lifecycle.js';
 
@@ -88,7 +89,7 @@ const BACKOFF_FACTOR = 5;
 const BACKOFF_CAP_MS = 30 * 60_000;
 /**
  * A job still marked as running after this long belongs to a process that died. The
- * longest real attempt — a conversion, a slow upload and the provider's own
+ * longest real attempt — a slow upload and the provider's own
  * processing — stays well below it.
  */
 const STALLED_JOB_MINUTES = 60;
@@ -318,7 +319,7 @@ export async function saveTargets(input: SaveTargetsInput): Promise<void> {
   const assetIds = input.targets.flatMap((target) =>
     target.media.map((item) => item.assetId),
   );
-  const facts = await mediaFactsForAssets({ workspaceId: input.workspaceId, assetIds });
+  const facts = await verifiedFactsFor(input.workspaceId, assetIds);
 
   const existing = await loadVariants(input.postId);
   const original = existing.find((variant) => variant.isOriginal);
@@ -452,7 +453,7 @@ export async function validateTargets(input: {
   }
 
   const assetIds = input.targets.flatMap((target) => target.media.map((item) => item.assetId));
-  const facts = await mediaFactsForAssets({ workspaceId: input.workspaceId, assetIds });
+  const facts = await verifiedFactsFor(input.workspaceId, assetIds);
 
   const results: TargetValidation[] = [];
 
@@ -479,14 +480,16 @@ export async function validateTargets(input: {
         missingFile = true;
         continue;
       }
-      // Judged as what the platform will receive: a file that still has to be
-      // converted is checked by what comes out.
+      // What the browser prepared is checked against what the stored bytes really are.
       const plan = planMedia({
         facts: { ...fact, fit: item.fit ?? fact.fit ?? null },
         platform,
         postType: input.postType,
       });
       media.push(plan.output);
+      if (plan.action === 'convert' && !issues.some((issue) => issue.field === 'media')) {
+        issues.push({ field: 'media', message: preparationMessage(platform, plan.reasons) });
+      }
     }
     if (missingFile) {
       issues.push({
@@ -553,6 +556,66 @@ export async function setMediaFit(input: {
     .update(postVariants)
     .set({ media: updated, updatedAt: new Date() })
     .where(eq(postVariants.id, variant.id));
+}
+
+/**
+ * Gives one target the files the browser prepared for it, in place of stored ones its
+ * platform does not take. The post keeps its text and its schedule. Only files that need
+ * nothing further are accepted, one for one.
+ */
+export async function replaceTargetMedia(input: {
+  workspaceId: string;
+  postId: string;
+  variantId: string;
+  media: { assetId: string; fit?: 'crop' | 'pad' | null }[];
+}): Promise<void> {
+  await loadPostRow(input.workspaceId, input.postId);
+  const assetIds = input.media.map((item) => item.assetId);
+  const facts = await verifiedFactsFor(input.workspaceId, assetIds);
+
+  await db.transaction(async (tx) => {
+    const [variant] = await tx
+      .select()
+      .from(postVariants)
+      .where(and(eq(postVariants.id, input.variantId), eq(postVariants.postId, input.postId)))
+      .for('update');
+    if (!variant?.socialAccountId) throw notFound('Post target not found.');
+    if (!['draft', 'queued', 'failed', 'needs_review'].includes(variant.status)) {
+      throw conflict('This post is already being published.');
+    }
+    const [account] = await tx
+      .select({ platform: socialAccounts.platform })
+      .from(socialAccounts)
+      .where(eq(socialAccounts.id, variant.socialAccountId));
+    if (!account) throw notFound('Post target not found.');
+
+    const current = mediaItemsOf(variant);
+    if (current.length !== input.media.length) {
+      throw badRequest('Every file of this post has to be replaced by exactly one file.');
+    }
+    await lockAssets(tx, assetIds);
+    const media = input.media.map((item, index) => {
+      const stored = storedMediaItem(item.assetId, item.fit ?? null, facts);
+      if (stored.kind !== current[index]!.kind) {
+        throw badRequest('A picture cannot replace a video, or the other way round.');
+      }
+      const plan = planMedia({
+        facts: { ...facts.get(item.assetId)!, fit: stored.fit },
+        platform: account.platform,
+        postType: postTypeOf(variant),
+      });
+      if (plan.action !== 'original') {
+        throw new ApiError(
+          422,
+          'preparation_required',
+          preparationMessage(account.platform, plan.reasons),
+        );
+      }
+      return stored;
+    });
+    // `updatedAt` stays: it is part of the waiting job's identity.
+    await tx.update(postVariants).set({ media }).where(eq(postVariants.id, variant.id));
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -853,9 +916,6 @@ async function processJob(job: ClaimedJob, log: JobLogger): Promise<void> {
     const postType = postTypeOf(variant);
     const prepared = await prepareMedia({
       workspaceId: job.workspace_id,
-      postId: job.post_id,
-      jobId: job.id,
-      variantId: job.variant_id,
       platform: account.platform,
       postType,
       items: mediaItemsOf(variant),

@@ -6,8 +6,7 @@
  * come from the environment and are never logged, put on a row or included in an
  * error message — a failure reports the operation, not the request.
  *
- * Renders are streamed from scratch space into the bucket (and back out again) so
- * a 250 MB video is never held in memory. Uploads arrive in parts, and each part
+ * Downloads are streamed, so a 250 MB video is never held in memory. Uploads arrive in parts, and each part
  * is relayed into a multipart upload as the bounded Buffer the route received.
  */
 
@@ -30,7 +29,7 @@ import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import type { R2Config } from '../env.js';
 import { countHttpRequest, R2_REGION, r2Operation } from './diagnostics.js';
 import { hideFromLogs } from './r2-errors.js';
-import type { MediaStore, StoredObjectInput } from './storage.js';
+import type { ByteRange, MediaStore, StoredObjectInput } from './storage.js';
 
 /**
  * R2 reports a missing object as `NoSuchKey`, or as a 404 with no body. A missing
@@ -107,10 +106,16 @@ export function createR2Store(config: R2Config, client?: S3Client): MediaStore {
       );
     },
 
-    async getStream(key: string): Promise<Readable | null> {
+    async getStream(key: string, range?: ByteRange): Promise<Readable | null> {
       try {
         const result = await r2Operation('GetObject', { bucket, objectKey: key }, () =>
-          s3.send(new GetObjectCommand({ Bucket: bucket, Key: key })),
+          s3.send(
+            new GetObjectCommand({
+              Bucket: bucket,
+              Key: key,
+              ...(range ? { Range: `bytes=${range.start}-${range.end}` } : {}),
+            }),
+          ),
         );
         const body = result.Body as Readable | undefined;
         return body ?? null;

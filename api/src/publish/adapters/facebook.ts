@@ -5,6 +5,7 @@ import {
   fileBlob,
   graphRequest,
   isRetryable,
+  scrub,
   sleep,
   uploadBody,
   type ProviderResult,
@@ -25,9 +26,18 @@ import {
  * and the Page being posted to comes from the account (`extra.pageId`, which is
  * the Page id captured at connect time).
  *
- * Every path here publishes the file the engine rendered — the aspect ratio,
- * length and format were decided before this code ran, so nothing is trimmed,
- * cropped or re-encoded on the way out.
+ * Every path here publishes the stored file as it is — the aspect ratio, length and
+ * format were decided before this code ran, so nothing is trimmed, cropped or
+ * re-encoded on the way out.
+ *
+ * Reels and video stories take three calls, all of them POST, and a GET to follow up
+ * (developers.facebook.com/documentation/video-api/guides/reels-publishing and
+ * …/video-api/page-stories-api):
+ *
+ *   POST graph.facebook.com/<page>/video_reels      upload_phase=start → video_id, upload_url
+ *   POST rupload.facebook.com/video-upload/<video>  the bytes, with offset and file_size
+ *   POST graph.facebook.com/<page>/video_reels      upload_phase=finish, video_state=PUBLISHED
+ *   GET  graph.facebook.com/<video>?fields=status
  */
 
 const GRAPH_URL = 'https://graph.facebook.com/v23.0';
@@ -94,16 +104,44 @@ function isVerticalReel(media: PreparedMedia): boolean {
   return media.durationSec === null || media.durationSec <= REEL_MAX_DURATION_SEC;
 }
 
-/** Reads `status.video_status`, which is what tells us whether encoding finished. */
+/**
+ * What `status` says about a video. A Reel or a story goes through an uploading, a
+ * processing and a publishing phase, and only the last one says that it is live: it has a
+ * permalink, and may read `ready`, before that. An error is reported on the phase it
+ * happened in, while `video_status` can still say `processing`.
+ */
 function videoState(data: Record<string, unknown> | null): {
-  status: string | null;
+  outcome: 'live' | 'failed' | 'processing';
+  /** Facebook's own explanation of a failure. */
+  reason: string | null;
   permalink: string | null;
 } {
   const body = dataObject(data);
-  return {
-    status: asString(asRecord(body.status).video_status) ?? asString(body.status),
-    permalink: asString(body.permalink_url),
-  };
+  const permalink = asString(body.permalink_url);
+  const status = asRecord(body.status);
+  const overall = asString(status.video_status) ?? asString(body.status);
+  const publishing = asRecord(status.publishing_phase);
+  const phases = [asRecord(status.uploading_phase), asRecord(status.processing_phase), publishing];
+
+  const broken = phases.find((phase) => phase.error || phase.status === 'error');
+  if (broken || overall === 'error' || overall === 'expired' || overall === 'upload_failed') {
+    return { outcome: 'failed', reason: asString(asRecord(broken?.error).message), permalink };
+  }
+  const live =
+    Object.keys(publishing).length > 0
+      ? publishing.publish_status === 'published' && publishing.status !== 'not_started'
+      : overall === 'ready' || (overall === null && permalink !== null);
+  return { outcome: live ? 'live' : 'processing', reason: null, permalink };
+}
+
+function processingFailed(reason: string | null): AdapterResult {
+  return failure(
+    'video_processing_failed',
+    reason
+      ? `Facebook could not process this video: ${scrub(reason)}`
+      : 'Facebook could not process this video. Try another file.',
+    false,
+  );
 }
 
 /** Polls a video until Facebook has finished processing it. */
@@ -129,12 +167,8 @@ async function waitForVideo(
       return fromProviderError(result, 'Facebook could not process this video.');
     }
     const state = videoState(result.data);
-    if (state.status === 'error') {
-      return failure('video_processing_failed', 'Facebook could not process this video. Try another file.', false);
-    }
-    if (state.status === 'ready' || state.permalink) {
-      return { permalink: state.permalink };
-    }
+    if (state.outcome === 'failed') return processingFailed(state.reason);
+    if (state.outcome === 'live') return { permalink: state.permalink };
   }
 
   return {
@@ -145,16 +179,17 @@ async function waitForVideo(
   };
 }
 
+/** Sends the whole file to the upload URL the start call returned. */
 async function uploadBytes(ctx: PublishContext, url: string, media: PreparedMedia): Promise<AdapterResult | null> {
   const body = await fileBlob(await media.localFile(), media.mime);
   const uploaded = await uploadBody({
     url,
-    method: 'PUT',
+    method: 'POST',
     headers: {
       authorization: `OAuth ${ctx.token}`,
       offset: '0',
       file_size: String(media.sizeBytes),
-      'content-type': media.mime,
+      'content-type': 'application/octet-stream',
     },
     body,
   });
@@ -422,10 +457,8 @@ async function checkStatus(ctx: PublishContext, containerId: string): Promise<Ad
   }
 
   const state = videoState(result.data);
-  if (state.status === 'error') {
-    return failure('video_processing_failed', 'Facebook could not process this video.', false);
-  }
-  if (state.status === 'ready' || state.permalink) {
+  if (state.outcome === 'failed') return processingFailed(state.reason);
+  if (state.outcome === 'live') {
     return {
       state: 'published',
       containerId,

@@ -145,16 +145,47 @@ POST https://open.tiktokapis.com/v2/post/publish/content/init/
                  "auto_add_music": true },
   "source_info": { "source": "PULL_FROM_URL",
                    "photo_cover_index": 0,
-                   "photo_images": ["https://api.kinsopa.com/v1/media/…?exp=…&sig=…"] }
+                   "photo_images": ["https://api.kinsopa.com/v1/media/relay/<workspace>/<asset>?exp=…&sig=…"] }
 }
 ```
 
-- `PULL_FROM_URL` requires every URL to be on a **verified domain** (verify it in the TikTok
-  developer console: `api.kinsopa.com`). Signed media URLs from `media-relay.md` satisfy the
-  fetch, but the domain must be verified first.
+TikTok downloads the photos itself. Its rules
+([Media Transfer Guide](https://developers.tiktok.com/doc/content-posting-api-media-transfer-guide)):
+HTTPS, no redirect, a domain or URL prefix verified for the app, and reachable until the download
+ends, which TikTok gives up on after an hour. A presigned link to R2 fails the domain rule, because
+`r2.cloudflarestorage.com` belongs to Cloudflare. Photos therefore go through the API:
+
+- `GET /v1/media/relay/<workspace>/<asset>` streams the file from R2, with `Content-Type`,
+  `Content-Length` and byte ranges. It answers `200` or `206` itself and never redirects.
+- The signature covers workspace, file and expiry, and is the only authorisation: no cookie, no
+  session. It is its own kind of token, so a preview or upload link does not open it.
+- A link lives for `MEDIA_SIGNED_URL_TTL_SECONDS` (6 hours), and never less than 2 hours.
+- It is always built on `API_PUBLIC_URL`, never `MEDIA_PUBLIC_BASE`. Without public HTTPS the post
+  fails with `media_relay_not_public` before TikTok is asked.
+
+### Verifying the domain (by hand, once)
+
+Nothing in this repository can do this. Until it is done, every photo post fails with
+`url_ownership_unverified`. TikTok may move these controls; the names are as documented.
+
+1. Make sure `https://api.kinsopa.com/healthz` is reachable and `API_PUBLIC_URL` is exactly
+   `https://api.kinsopa.com`.
+2. developers.tiktok.com → **Manage apps** → the Kinsopa app → **URL properties**.
+3. Add a property of type **Domain**: `api.kinsopa.com`. Prefer this to a URL prefix: a prefix is
+   verified with a file under that path, which the API does not serve.
+4. TikTok shows a signature string. In the DNS of `kinsopa.com` (Cloudflare → DNS → Records) add a
+   **TXT** record with name `api` and that string as its content, unchanged. Leave the existing
+   record for `api` as it is. If `api` is a CNAME, DNS does not allow a TXT record beside it: verify
+   the domain `kinsopa.com` instead, with the TXT record on `@`. That covers its subdomains.
+5. Check it: `dig +short TXT api.kinsopa.com` (or `kinsopa.com`) must print the string.
+6. Press **Verify** in TikTok. Do it for the sandbox and the production app if both are used.
+7. Publish one JPEG with "Only me" from a test account. In the API log there must be a `GET` on
+   `/v1/media/relay/…` answered with `200`, and the post must reach `PUBLISH_COMPLETE`.
+
+Photo publishing is not production-ready until step 7 has worked.
+
 - Up to 35 images. TikTok accepts **WebP or JPEG only** — a PNG is rejected with
-  `file_format_check_failed`, so Kinsopa accepts PNG and converts it (the pipeline always
-  renders JPEG).
+  `file_format_check_failed`, so the browser turns a PNG into a JPEG before uploading it.
 
 ## 7. Media and limits
 

@@ -1,7 +1,9 @@
 import type { FastifyBaseLogger } from 'fastify';
 import { env } from '../env.js';
 import { pollProcessingJobs, reviewStalledJobs, runDueJobs, type JobLogger } from './engine.js';
-import { cleanupMedia } from './media.js';
+import { inspectScheduledAssets } from '../services/media.js';
+import { cleanupAssets, cleanupReport } from './media-cleanup.js';
+import { sweepTempMedia } from './media-lifecycle.js';
 
 /**
  * The in-process publishing worker.
@@ -22,7 +24,7 @@ import { cleanupMedia } from './media.js';
  */
 
 const BATCH_SIZE = 5;
-/** Unreferenced files are swept every half hour, not every tick. */
+/** Files are looked at every half hour, not every tick. */
 const CLEANUP_INTERVAL_MS = 30 * 60 * 1000;
 
 let timer: ReturnType<typeof setInterval> | null = null;
@@ -45,15 +47,30 @@ async function tick(log: JobLogger): Promise<void> {
   if (Date.now() - lastCleanupAt >= CLEANUP_INTERVAL_MS) {
     lastCleanupAt = Date.now();
     await reviewStalledJobs(log);
-    const removed = await cleanupMedia();
-    if (removed.assets > 0 || removed.objects.deleted > 0 || removed.objects.failed > 0) {
-      log.info('media cleanup sweep finished', {
-        assets: removed.assets,
-        temporaryObjects: removed.objects.deleted,
-        deleteFailures: removed.objects.failed,
-        releasedHolds: removed.objects.released,
-      });
-    }
+    await inspectScheduledAssets();
+    await sweepMedia(log);
+  }
+}
+
+/**
+ * The periodic media sweep: deletions that are still owed, old temporary copies and, only
+ * when it is switched on, uploaded files nothing needs any more. Switched off, the log
+ * says what it would have removed.
+ */
+async function sweepMedia(log: JobLogger): Promise<void> {
+  const objects = await sweepTempMedia();
+  const assets = await cleanupAssets();
+  if (assets > 0 || objects.deleted > 0 || objects.failed > 0) {
+    log.info('media cleanup sweep finished', {
+      assets,
+      storedObjects: objects.deleted,
+      deleteFailures: objects.failed,
+      releasedHolds: objects.released,
+    });
+  }
+  if (!env.MEDIA_CLEANUP_ENABLED) {
+    const { removable, kept } = await cleanupReport();
+    log.info('media cleanup is off; this is what it would remove', { removable, kept });
   }
 }
 

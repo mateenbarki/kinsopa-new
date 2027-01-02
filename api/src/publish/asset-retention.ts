@@ -8,10 +8,15 @@
  * - a publishing job that is queued, running, waiting to retry or being confirmed
  *   by its platform;
  * - a destination that failed and can still be retried by hand, for
- *   `MEDIA_FAILED_RETENTION_HOURS`.
+ *   `MEDIA_FAILED_RETENTION_HOURS`;
+ * - a destination whose status says it is on its way, even if its job is not found.
  *
  * Nothing here is a timer on the file itself: one destination finishing never
  * removes a file another one is waiting for, and neither does a file's age.
+ *
+ * Files are only removed by themselves when `MEDIA_CLEANUP_ENABLED` is set, which it is
+ * not by default. Removing one because the user asked for it does not depend on that.
+ * `media-cleanup.ts` reports what would be removed, without removing it.
  *
  * Whoever attaches a file to a post locks its row first (`lockAssets`), and a
  * release locks it before asking whether it is used. The two can therefore never
@@ -49,6 +54,7 @@ export function assetInUse(assetId: SQL): SQL {
      where v.media @> jsonb_build_array(jsonb_build_object('assetId', ${assetId}::text))
        and (
          (v.status = 'draft' and p.status not in ('published', 'partially_published'))
+         or v.status in ('queued', 'publishing', 'processing')
          or exists (
            select 1 from publish_jobs j
             where j.variant_id = v.id and j.status in ('queued', 'running')
@@ -116,11 +122,15 @@ export async function releaseAssets(assetIds: string[], log?: LifecycleLogger): 
   return released;
 }
 
-/** Releases the files of one destination once its job has nothing left to do. */
+/**
+ * Releases the files of one destination once its job has nothing left to do. Nobody asked
+ * for this deletion, so it waits for automatic cleanup to be switched on.
+ */
 export async function releaseVariantAssets(
   variantId: string,
   log?: LifecycleLogger,
 ): Promise<number> {
+  if (!env.MEDIA_CLEANUP_ENABLED) return 0;
   const [variant] = await db
     .select({ media: postVariants.media })
     .from(postVariants)

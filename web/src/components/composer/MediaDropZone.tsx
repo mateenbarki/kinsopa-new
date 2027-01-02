@@ -48,8 +48,8 @@ export function MediaDropZone({ composer, postType }: { composer: Composer; post
   const replaceTarget = useRef<string | null>(null);
 
   const accept = [
-    limits.acceptsImage ? 'image/*' : '',
-    limits.acceptsVideo ? 'video/*' : '',
+    limits.acceptsImage ? 'image/*,.heic,.heif' : '',
+    limits.acceptsVideo ? 'video/*,.mkv,.ts,.mts,.m2ts' : '',
   ]
     .filter(Boolean)
     .join(',');

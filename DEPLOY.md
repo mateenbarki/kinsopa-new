@@ -27,24 +27,20 @@ Create a PostgreSQL 16 database (a Northflank add-on works) and keep its connect
    `https://<R2_ACCOUNT_ID>.r2.cloudflarestorage.com`) and `R2_PUBLIC_URL` (unused for temporary
    media, which is private). See `docs/integrations/r2-media-storage.md`.
    **No writable data volume is needed**: the API never creates `/data`. Media lives in R2;
-   `MEDIA_TMP_DIR` (default `/tmp/kinsopa-media`) is scratch space for `ffprobe`/`ffmpeg` only and
+   `MEDIA_TMP_DIR` (default `/tmp/kinsopa-media`) is scratch space only and
    is emptied after each use.
-   The production image (`api/Dockerfile`, runtime stage) installs `ffmpeg`, which provides both
-   `/usr/bin/ffmpeg` and `/usr/bin/ffprobe`, and fails the build unless `command -v ffmpeg` and
-   `command -v ffprobe` both succeed there. The API resolves each binary to an absolute path
-   (falling back to `/usr/bin`, `/usr/local/bin`, `/bin`, … when `PATH` does not resolve it),
-   checks both at startup, logs `media tools ready` with both paths and versions — or an error
-   naming the missing binary and the `PATH` the process got — and reports the same result under
-   `mediaTools` on `GET /healthz`. `path: null` means the binary is not in the image at all;
-   `available: false` with a path means it is there but will not run, and `error` names why
-   (`ENOENT` for a missing shared library or interpreter, `EACCES` for a file that is not
-   executable). The build checks both binaries twice: once after `apk add`, and again after
-   `USER kinsopa`, so an image whose binaries only work for root fails the build instead of
-   deploying.
+   **The API never converts media**; the user's browser does. The production image
+   (`api/Dockerfile`, runtime stage) contains `ffprobe`, which checks uploads, and no `ffmpeg`.
+   Alpine ships both in one package, so the build deletes `ffmpeg` in the same layer and fails if
+   it is still there or if `ffprobe` does not run, also as the `kinsopa` user. The API resolves
+   `ffprobe` to an absolute path (falling back to `/usr/bin`, `/usr/local/bin`, `/bin`, … when
+   `PATH` does not resolve it), logs `media tools ready` with its path and version at startup, and
+   reports the same under `mediaTools` on `GET /healthz`. `path: null` means it is not in the
+   image; `available: false` with a path means it will not run, and `error` names why.
    Browser uploads use `PUT /v1/media/part` on the API origin, so CORS allows `PUT` with
    `content-type` and `authorization` from the origins in `WEB_ORIGIN`. Wildcards in `WEB_ORIGIN`
    are ignored. An `AccessDenied` from R2 is still an R2 authorization problem and is not changed
-   by CORS or ffmpeg; use the upload logs and `POST /v1/admin/diagnostics/r2` to diagnose it.
+   by CORS; use the upload logs and `POST /v1/admin/diagnostics/r2` to diagnose it.
 4. Before each release, run as a one-off job from the same image:
    `node dist/db/migrate.js && node dist/db/seed.js`
 
@@ -56,7 +52,31 @@ Create a PostgreSQL 16 database (a Northflank add-on works) and keep its connect
    schema. Migrations are additive and tracked in `api/drizzle/meta`, so running them twice is a
    no-op.
 
-### Verifying the media binaries in the deployed image
+### Automatic media cleanup
+
+Automatic deletion of uploaded files is **off** until `MEDIA_CLEANUP_ENABLED=1`. Until then files
+of published posts stay in R2. To switch it on:
+
+1. Deploy with the variable unset. Put your Clerk user id in `ADMIN_USER_IDS`.
+2. Read `GET https://api.kinsopa.com/v1/admin/media-cleanup`. It changes nothing and lists how many
+   files would be removed, how large they are, why, and the 100 oldest by storage key. The worker
+   logs the same totals every half hour as `media cleanup is off; this is what it would remove`.
+   From the browser console of the signed-in web app:
+
+   ```js
+   await fetch('https://api.kinsopa.com/v1/admin/media-cleanup', {
+     headers: { authorization: `Bearer ${await window.Clerk.session.getToken()}` },
+   }).then((response) => response.json());
+   ```
+
+3. Check a few of the listed keys against their posts. Only then set `MEDIA_CLEANUP_ENABLED=1`.
+   The first sweep follows at the restart and removes at most 50 files; the next ones run every
+   half hour. Set it back to `0` to stop.
+
+The privacy and data-deletion pages say that files no post needs become eligible for automatic
+deletion. That is only carried out once this is on.
+
+### Verifying the media tools in the deployed image
 
 A missing `ffprobe` never stops the API from booting: the service answers `/healthz`, and only the
 first upload fails, with `ffprobe is not installed`. Two different things have to be checked, and
@@ -69,22 +89,22 @@ docker build -f api/Dockerfile -t kinsopa-api:local .
 sh api/scripts/verify-image-media-tools.sh kinsopa-api:local
 ```
 
-The script runs `command -v ffmpeg`/`command -v ffprobe`, `ffmpeg -version`/`ffprobe -version`,
-and the API's own startup check inside the image as the image's user — including once with a
-`PATH` that does not contain `/usr/bin`. CI runs the same two commands in
+The script runs `ffprobe` and the API's own startup check inside the image as the image's user —
+including once with a `PATH` that does not contain `/usr/bin` — and fails if it finds anything
+that converts media. CI runs the same two commands in
 `.github/workflows/api-image.yml`. This says nothing about what Northflank is running.
 
 **The deployed container** — the only evidence that production works:
 
-1. `GET https://api.kinsopa.com/healthz` must show `mediaTools.ffmpeg` and `mediaTools.ffprobe` as
-   `{"available": true, "version": "…", "path": "/usr/bin/ffmpeg", "error": null}`, and
+1. `GET https://api.kinsopa.com/healthz` must show `mediaTools.ffprobe` as
+   `{"available": true, "version": "…", "path": "/usr/bin/ffprobe", "error": null}`, and
    `runtime.execPath` / `runtime.path` as the Node binary and `PATH` that container actually got.
-2. The container's start log must contain `media tools ready` with both paths and versions. The
+2. The container's start log must contain `media tools ready` with its path and version. The
    error line, if any, names the missing binary, the `PATH` the process was given and
    `process.execPath`.
 3. `build.revision` on `/healthz` identifies the image. `unknown` means the service is running an
-   image built without `--build-arg BUILD_REVISION=…`; a revision older than the commit that added
-   the binaries means the deploy did not pick up the new image — rebuild and redeploy the API
+   image built without `--build-arg BUILD_REVISION=…`; a revision older than the commit you
+   released means the deploy did not pick up the new image — rebuild and redeploy the API
    service on Northflank with Dockerfile `api/Dockerfile` and context `/`.
 4. An upload that then fails with `ffprobe is not installed` while `/healthz` reports it available
    is a different fault: the code path resolved a path the process cannot execute. The upload log
@@ -163,7 +183,9 @@ with the Meta app above: its own credentials, authorize host and token endpoint.
 4. A TikTok access token lives 24 hours and the refresh token is **rotated on every refresh**, so
    the stored bundle keeps `refreshToken` and `refreshExpiresAt` and `refreshTikTokToken()` must
    persist the new pair. A refresh TikTok refuses marks the account `reconnect_needed`.
-5. If the callback logs `[oauth] connect failed` with `step: 'token exchange'`, TikTok rejected
+5. Photo posts need `api.kinsopa.com` verified with TikTok first: see
+   `docs/integrations/platforms/tiktok.md`, section 6.
+6. If the callback logs `[oauth] connect failed` with `step: 'token exchange'`, TikTok rejected
    the exchange: `provider.code` of `invalid_grant` means the code was already used or has
    expired, or the redirect URI differs from the registered one. A `code_verifier` mismatch
    reports the same way, so check that the state row survived and was claimed once.

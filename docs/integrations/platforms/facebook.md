@@ -182,9 +182,27 @@ POST /{page-id}/videos
 → { id }
 ```
 
-Video processing is asynchronous: the video appears before it finishes encoding. Treat it as
-`published` with a live link, and optionally poll
-`GET /{video-id}?fields=status` if you want to show "processing".
+**Reel (vertical, up to 90 seconds) and video story**
+
+Every phase checked on 2 January 2027 against Meta's
+[Reels Publishing API](https://developers.facebook.com/documentation/video-api/guides/reels-publishing)
+and [Stories API](https://developers.facebook.com/documentation/video-api/page-stories-api). Stories
+use `video_stories` where Reels use `video_reels`.
+
+| Phase | Method and endpoint | Sent |
+| --- | --- | --- |
+| Create, start the upload session | `POST graph.facebook.com/{page-id}/video_reels` | `upload_phase=start` → `video_id`, `upload_url` |
+| Upload the bytes | `POST` to `upload_url` (`rupload.facebook.com/video-upload/…`) | headers `Authorization: OAuth …`, `offset: 0`, `file_size`, `Content-Type: application/octet-stream`; body: the file |
+| Publish | `POST graph.facebook.com/{page-id}/video_reels` | `upload_phase=finish`, `video_id`, `video_state=PUBLISHED`, `description` |
+| Status | `GET graph.facebook.com/{video-id}` | `fields=status,permalink_url` |
+
+Creating the Reel and starting its upload session are one call. The upload used to be sent as `PUT`,
+which Meta documents nowhere for this host. TikTok's upload URL is a different case: it does
+require `PUT`.
+
+A Reel is live only when `status.publishing_phase.publish_status` is `published`. A permalink exists
+before that. An error is reported on the phase it happened in, while `video_status` can still read
+`processing`.
 
 Map errors: `(#190)` = token problem → account `reconnect_needed`; `(#32)` = rate limit →
 retryable; `(#100)` with a media message = permanent failure. A `(#190)` whose message says a
@@ -225,7 +243,7 @@ From the capability config: 10 images up to 10MB each, or one video up to 4GB an
 Images and video cannot be combined. Text-only is allowed. 63,206 characters.
 
 - Page photos accept `.jpeg`, `.png`, `.gif`, `.tiff`, `.bmp` — **not WebP**. Kinsopa accepts
-  WebP and converts it, because every image render is JPEG anyway.
+  WebP and the browser converts it to JPEG.
 - Meta publishes no photo-count cap, no feed-video size/duration limit and no text limit on
   the reference pages; the numbers above are product limits, and the provider's error is
   shown per target if a Page rejects one.

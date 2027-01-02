@@ -247,7 +247,7 @@ importers:
         version: 7.1.2
       vitest:
         specifier: ^5.1.2
-        version: 5.1.2(@opentelemetry/api@1.10.0)(@types/node@22.20.8)(vite@8.4.6(@types/node@22.20.8)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.18))
+        version: 5.1.2(@opentelemetry/api@1.10.0)(@types/node@22.20.8)(jsdom@31.3.0)(vite@8.4.6(@types/node@22.20.8)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.18))
 
   shared:
     dependencies:
@@ -270,15 +270,27 @@ importers:
       '@fontsource-variable/plus-jakarta-sans':
         specifier: ^6.0.1
         version: 6.0.1
+      '@hevcjs/mediabunny-plugin':
+        specifier: ^0.2.1
+        version: 0.2.1(mediabunny@1.66.8)
       '@kinsopa/shared':
         specifier: workspace:*
         version: link:../shared
       '@mediabunny/aac-encoder':
         specifier: ^1.66.8
         version: 1.66.8(mediabunny@1.66.8)
+      '@mediabunny/ac3':
+        specifier: ^1.66.8
+        version: 1.66.8(mediabunny@1.66.8)
+      '@mediabunny/prores':
+        specifier: ^1.66.8
+        version: 1.66.8(mediabunny@1.66.8)
       '@tanstack/react-query':
         specifier: ^5.109.0
         version: 5.109.0(@types/react@19.3.4)(react@19.3.1)
+      libheif-js:
+        specifier: ^1.23.7
+        version: 1.23.7
       lucide-react:
         specifier: ^1.97.0
         version: 1.97.0(@types/react@19.3.4)(react@19.3.1)
@@ -1035,6 +1047,14 @@ packages:
   '@fontsource-variable/plus-jakarta-sans@6.0.1':
     resolution: {integrity: sha512-aDylK8dyqBBlWfWOppGKFknDvS74qmDEck9b1GhefMFNfVz8pqGgmIsun+QIKKiUgmBu2cPc25jK88GtdiZ0uQ==}
 
+  '@hevcjs/core@1.10.0':
+    resolution: {integrity: sha512-k1GVhWOCWvqOQoMiw/V0UJMEas7dpIUOqFTMatrWyq00oEuEuTdvxC1ER6DG385jhG9/vy2kk8SiT1XxKfW05Q==}
+
+  '@hevcjs/mediabunny-plugin@0.2.1':
+    resolution: {integrity: sha512-vgj81UkVw2Fuw3f27TW1XltUOHM5CpygmQ0XcGUJ8Srub0Wzbj8HmwJve2FsAhJ2Eiwah+BcfR37wWFL8OueLg==}
+    peerDependencies:
+      mediabunny: ^1.62.0
+
   '@img/colour@1.1.0':
     resolution: {integrity: sha512-Td76q7j57o/tLVdgS746cYARfSyxk8iEfRxewL9h4OMzYhbW4TAcppl0mT4eyqXddh6L/jwoM75mo7ixa/pCeQ==}
     engines: {node: '>=18'}
@@ -1225,6 +1245,16 @@ packages:
     peerDependencies:
       mediabunny: ^1.0.0
 
+  '@mediabunny/ac3@1.66.8':
+    resolution: {integrity: sha512-CCQPIRmLTiWP0/uNpc4N69o65bsYPm6XKDSZD7gh9sUBCEg6QyEBPWQQatv8QELILvYujeV1uM8xawqSnc6CDQ==}
+    peerDependencies:
+      mediabunny: ^1.0.0
+
+  '@mediabunny/prores@1.66.8':
+    resolution: {integrity: sha512-AHBXG5OIWHCvkr5rDj/ArjlkWDTcLT5vsp02MYsDw5dIdZZ6jE3vmhOoNdMfUGLZHrijOXMuDVwbPRnhRuLTQw==}
+    peerDependencies:
+      mediabunny: ^1.49.0
+
   '@opentelemetry/api@1.10.0':
     resolution: {integrity: sha512-lMkyes8iHrG+mk6WH7X70MdCLI2RS0FwNBY1PyQ8UemaijE2m5mv5A0Niy3HtbYTFrgkUEQjFMXmSAk2hQDuPQ==}
     engines: {node: '>=8.0.0'}
@@ -1347,6 +1377,12 @@ packages:
 
   '@rolldown/pluginutils@1.1.2':
     resolution: {integrity: sha512-9r1cDtD0TxNBF9lVoW3Xj29xy+K+6581w4SN++wpqCDp+PG7i6hL1iU6H3pxy0ULkApALahn4s8uvN/AsKAIWA==}
+
+  '@rollup/rollup-linux-x64-gnu@4.62.1':
+    resolution: {integrity: sha512-nVQGk/jStQc2V4rrkI+vPD2J+85boKqS4R4nOdPhc3eWw0kyW/b+AYRGoH8qo057XSVqaTx13AliH5qPeLTtgQ==}
+    cpu: [x64]
+    os: [linux]
+    libc: [glibc]
 
   '@sindresorhus/is@7.2.0':
     resolution: {integrity: sha512-P1Cz1dWaFfR4IR+U13mqqiGsLFf1KbayybWwdd2vfctdV6hDpUkgCY0nKOLLTMSoRd/jJNjtbqzf13K8DCCXQw==}
@@ -2045,6 +2081,10 @@ packages:
     resolution: {integrity: sha512-o+NO+8WrRiQEE4/7nwRJhN1HWpVmJm511pBHUxPLtp0BUISzlBplORYSmTclCnJvQq2tKu/sgl3xVpkc7ZWuQQ==}
     engines: {node: '>=6'}
 
+  libheif-js@1.23.7:
+    resolution: {integrity: sha512-jX25Uc3WYfIG3w3FJAMOIsW+H1mbnjcTA9S0E+a272o4WKQNgUBXMhWpPFijvwzHU2D0nKVuNx0zJY4qYk0dwg==}
+    engines: {node: '>=8.0.0'}
+
   light-my-request@6.8.4:
     resolution: {integrity: sha512-As7TK6TLedSWqXyRhISJw2BHXYFsxI7CzmuX2nyJYsh3S7GRoVg/zXpAMbl4SY3Masq8wE/Y0n7a5SSpiNqFAQ==}
 
@@ -2157,6 +2197,10 @@ packages:
     peerDependenciesMeta:
       kerberos:
         optional: true
+
+  mp4box@2.6.0:
+    resolution: {integrity: sha512-qsq+0GXcZfbrDpG6CrSsooha4R9+lMBnYGaaIjKgD/7dSddyERe9Q2FaGceXFvGfRLuAJkFrbI6MOZZInAVpGQ==}
+    engines: {node: '>=20.8.1'}
 
   nanoid@3.3.20:
     resolution: {integrity: sha512-uKdg2G3GNCKQn9byYOpxbGqrT2fGO5KRt5J/8b3pok8rT6qxGWF6hxMyJiEYtAf+FVyYuD9hRaDqX5uPFYJ4ZQ==}
@@ -2484,6 +2528,9 @@ packages:
     resolution: {integrity: sha512-nnoZb/d0N0Ix36f3lezKPIpiT2LGhUkEHuxApoHhHr4O6qujuljcjdTKmkqPFUAUABUn5pT0BArUZVPMKDK5Wg==}
     engines: {node: '>=18.0.0'}
     hasBin: true
+
+  turbores@1.2.7:
+    resolution: {integrity: sha512-B+Bz9lDmW+UEaMkL3kZ9lSecP4izAGbJjB/d+a95FZHqLUeuKwpZ817AExDEC3u5v9kSusDuJXvxogwOhJZtHw==}
 
   type-fest@5.10.0:
     resolution: {integrity: sha512-NoSdpq/WEiAg5sjmBkmV/hfxv6HJH4NqPNrqjtSO5CwRmpsDfaf4begxW34KdJykH/l1yHtwBWQkCRdoXO8mPA==}
@@ -3228,6 +3275,15 @@ snapshots:
 
   '@fontsource-variable/plus-jakarta-sans@6.0.1': {}
 
+  '@hevcjs/core@1.10.0':
+    dependencies:
+      mp4box: 2.6.0
+
+  '@hevcjs/mediabunny-plugin@0.2.1(mediabunny@1.66.8)':
+    dependencies:
+      '@hevcjs/core': 1.10.0
+      mediabunny: 1.66.8
+
   '@img/colour@1.1.0': {}
 
   '@img/sharp-darwin-arm64@0.35.5':
@@ -3364,6 +3420,15 @@ snapshots:
     dependencies:
       mediabunny: 1.66.8
 
+  '@mediabunny/ac3@1.66.8(mediabunny@1.66.8)':
+    dependencies:
+      mediabunny: 1.66.8
+
+  '@mediabunny/prores@1.66.8(mediabunny@1.66.8)':
+    dependencies:
+      mediabunny: 1.66.8
+      turbores: 1.2.7
+
   '@opentelemetry/api@1.10.0': {}
 
   '@oxc-project/types@0.164.0': {}
@@ -3433,6 +3498,9 @@ snapshots:
     optional: true
 
   '@rolldown/pluginutils@1.1.2': {}
+
+  '@rollup/rollup-linux-x64-gnu@4.62.1':
+    optional: true
 
   '@sindresorhus/is@7.2.0': {}
 
@@ -4011,6 +4079,8 @@ snapshots:
 
   kleur@4.1.5: {}
 
+  libheif-js@1.23.7: {}
+
   light-my-request@6.8.4:
     dependencies:
       '@fastify/deepmerge': 3.2.4
@@ -4103,6 +4173,8 @@ snapshots:
       - '@types/node'
       - bufferutil
       - utf-8-validate
+
+  mp4box@2.6.0: {}
 
   nanoid@3.3.20: {}
 
@@ -4424,6 +4496,10 @@ snapshots:
     optionalDependencies:
       fsevents: 2.3.3
 
+  turbores@1.2.7:
+    optionalDependencies:
+      '@rollup/rollup-linux-x64-gnu': 4.62.1
+
   type-fest@5.10.0:
     dependencies:
       tagged-tag: 1.0.0
@@ -4497,28 +4573,6 @@ snapshots:
       '@opentelemetry/api': 1.10.0
       '@types/node': 22.20.8
       jsdom: 31.3.0
-    transitivePeerDependencies:
-      - msw
-
-  vitest@5.1.2(@opentelemetry/api@1.10.0)(@types/node@22.20.8)(vite@8.4.6(@types/node@22.20.8)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.18)):
-    dependencies:
-      '@types/chai': 5.2.3
-      '@vitest/mocker': 5.1.2(vite@8.4.6(@types/node@22.20.8)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.18))
-      chai: 6.3.0
-      es-module-lexer: 2.3.2
-      expect-type: 1.4.0
-      magic-string: 1.5.4
-      obug: 3.0.0
-      picomatch: 4.0.7
-      std-env: 4.3.0
-      tinybench: 6.2.6
-      tinyexec: 1.6.0
-      tinyglobby: 0.2.17
-      vite: 8.4.6(@types/node@22.20.8)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.18)
-      why-is-node-running: 3.2.1
-    optionalDependencies:
-      '@opentelemetry/api': 1.10.0
-      '@types/node': 22.20.8
     transitivePeerDependencies:
       - msw
 

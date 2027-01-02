@@ -2,7 +2,7 @@
  * Where media bytes live: Cloudflare R2, through its S3-compatible API.
  *
  * There is one implementation and no local one. Every byte the API keeps — the
- * user's original upload and the per-shape renders providers download — is an
+ * user's upload, already in the form the platforms download — is an
  * object in one private bucket. Nothing is written under a media directory on
  * the host: an upload's parts go straight into an R2 multipart upload, so a
  * container without a writable data volume works exactly like one with it.
@@ -18,11 +18,12 @@
  * Key layout:
  *
  *   media/workspaces/<workspaceId>/assets/<assetId>/original
- *   tmp/workspaces/<workspaceId>/jobs/<jobId>/<assetId>/<profile><ext>
+ *   tmp/…
  *
  * `media/` holds the user's own uploads and follows the asset retention sweep.
- * `tmp/` holds publishing copies and is covered by the 24-hour R2 lifecycle rule,
- * which is why the two never share a prefix.
+ * `tmp/` is covered by the 24-hour R2 lifecycle rule, which is why the two never share
+ * a prefix. Only the storage diagnostic still writes there; copies that earlier versions
+ * converted on the server are removed as they expire.
  */
 
 import type { Readable } from 'node:stream';
@@ -40,6 +41,12 @@ export interface StoredObjectInput {
   sizeBytes: number;
 }
 
+/** Bytes `start` to `end`, both included. */
+export interface ByteRange {
+  start: number;
+  end: number;
+}
+
 /** One uploaded part: the number and the ETag completion needs. */
 export interface MultipartPart {
   partNumber: number;
@@ -50,8 +57,8 @@ export interface MediaStore {
   backend: MediaStorageBackend;
   /** Streams a local file into the store. Overwrites the same key. */
   putFile(input: StoredObjectInput): Promise<void>;
-  /** A readable stream of the object, or null when it does not exist. */
-  getStream(key: string): Promise<Readable | null>;
+  /** A readable stream of the object, or of a part of it. Null when it does not exist. */
+  getStream(key: string, range?: ByteRange): Promise<Readable | null>;
   /** Streams the object to a local file. False when it does not exist. */
   downloadToFile(key: string, destination: string): Promise<boolean>;
   /** A short-lived private link a provider can fetch. */
@@ -163,22 +170,6 @@ export function mediaStorageBackend(): MediaStorageBackend {
 /** The original exactly as the user uploaded it. `media/` is not lifecycle-managed. */
 export function originalObjectKey(workspaceId: string, assetId: string): string {
   return `media/workspaces/${workspaceId}/assets/${assetId}/original`;
-}
-
-/**
- * One platform render, under the publishing job that produced it. The same
- * (asset, profile) pair is reused by every later destination, so the key of the
- * first job is the key everyone shares — upload once, fetch many.
- */
-export function renderObjectKey(input: {
-  workspaceId: string;
-  jobId: string;
-  assetId: string;
-  profile: string;
-  extension: string;
-}): string {
-  const ext = input.extension.startsWith('.') ? input.extension : `.${input.extension}`;
-  return `tmp/workspaces/${input.workspaceId}/jobs/${input.jobId}/${input.assetId}/${input.profile}${ext}`;
 }
 
 /** True when a key belongs to the temporary publishing prefix. */
