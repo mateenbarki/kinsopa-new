@@ -1,5 +1,5 @@
 /**
- * How a render is identified, and the scratch space a probe or an encoder uses.
+ * The scratch space a probe or an encoder uses.
  *
  * The stored media itself lives in the media store (Cloudflare R2, see
  * `storage.ts`). An upload is never staged on this host: its parts go into an R2
@@ -60,25 +60,4 @@ const MIME_EXTENSIONS: Record<string, string> = {
 /** Extension the render is written with; drives nothing but the object name. */
 export function extensionForMime(mime: string): string {
   return MIME_EXTENSIONS[mime] ?? '.bin';
-}
-
-export interface RenderSpec {
-  mime: string;
-  maxEdge: number;
-  targetRatio: number | null;
-  mode: 'crop' | 'pad' | null;
-}
-
-/**
- * The identity of a render: everything that changes the output bytes.
- *
- * It deliberately does not include the platform. `renderProfileFor` produces the
- * same JPEG (or the same H.264/AAC MP4) for every platform that asks for the same
- * shape, so keying by the spec lets seven destinations share one uploaded object
- * instead of seven identical copies.
- */
-export function renderProfileKey(spec: RenderSpec): string {
-  const ratio = spec.targetRatio === null ? 'auto' : spec.targetRatio.toFixed(6);
-  const mime = spec.mime.replace(/[^a-z0-9]+/g, '-');
-  return `v1-${mime}-${Math.floor(spec.maxEdge)}-r${ratio}-${spec.mode ?? 'auto'}`;
 }

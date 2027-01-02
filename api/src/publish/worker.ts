@@ -1,6 +1,6 @@
 import type { FastifyBaseLogger } from 'fastify';
 import { env } from '../env.js';
-import { pollProcessingJobs, runDueJobs, type JobLogger } from './engine.js';
+import { pollProcessingJobs, reviewStalledJobs, runDueJobs, type JobLogger } from './engine.js';
 import { cleanupMedia } from './media.js';
 
 /**
@@ -44,6 +44,7 @@ async function tick(log: JobLogger): Promise<void> {
 
   if (Date.now() - lastCleanupAt >= CLEANUP_INTERVAL_MS) {
     lastCleanupAt = Date.now();
+    await reviewStalledJobs(log);
     const removed = await cleanupMedia();
     if (removed.assets > 0 || removed.objects.deleted > 0 || removed.objects.failed > 0) {
       log.info('media cleanup sweep finished', {

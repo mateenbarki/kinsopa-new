@@ -30,6 +30,7 @@ export const postRoutes: FastifyPluginAsync = async (app) => {
       socialAccountIds: body.socialAccountIds,
       postType: body.postType,
       ...(body.targets ? { targets: body.targets } : {}),
+      ...(body.localMedia ? { localMedia: body.localMedia } : {}),
       ...(body.scheduledAt ? { scheduledAt: new Date(body.scheduledAt) } : {}),
       ...(body.timeZone ? { timeZone: body.timeZone } : {}),
     });
@@ -65,6 +66,7 @@ export const postRoutes: FastifyPluginAsync = async (app) => {
         ...(body.socialAccountIds !== undefined ? { socialAccountIds: body.socialAccountIds } : {}),
         ...(body.postType !== undefined ? { postType: body.postType } : {}),
         ...(body.targets !== undefined ? { targets: body.targets } : {}),
+        ...(body.localMedia !== undefined ? { localMedia: body.localMedia } : {}),
         ...(body.scheduledAt !== undefined
           ? { scheduledAt: body.scheduledAt ? new Date(body.scheduledAt) : null }
           : {}),

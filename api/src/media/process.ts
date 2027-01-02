@@ -1,22 +1,27 @@
 /**
- * Rendering, with ffmpeg only.
+ * Server-side conversion, with ffmpeg: the exception, not the normal path.
  *
- * One uploaded file becomes one file per platform shape: JPEG for images (q≈3,
- * EXIF rotation applied, long edge bounded, sRGB), H.264/AAC MP4 for video
- * (faststart, yuv420p, long edge bounded). When the user chose a fit, the
- * output is padded (never cropped for "fit") or centre-cropped to the target
- * ratio; the mode is explicit, never inferred from the source.
+ * The browser converts what a platform needs before it uploads. This is for files
+ * it could not convert and for posts that were prepared before it did. What to
+ * produce is decided by the shared planner (`planMedia`); nothing here picks a
+ * size, a ratio or a codec of its own.
  *
  * Scratch files live in MEDIA_TMP_DIR and are removed in a finally block, so a
  * failed conversion cannot leak a 200 MB intermediate.
  */
 
 import { execFile } from 'node:child_process';
-import { mkdir, rm, stat } from 'node:fs/promises';
+import { mkdir, open, rm, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { promisify } from 'node:util';
-import type { RenderProfile } from '@kinsopa/shared';
+import {
+  IMAGE_HEADER_BYTES,
+  readImageHeader,
+  type ImageProfile,
+  type OutputProfile,
+  type VideoProfile,
+} from '@kinsopa/shared';
 import { env } from '../env.js';
 import { ApiError, badRequest, unavailable } from '../lib/errors.js';
 import { probeMedia } from './probe.js';
@@ -26,8 +31,6 @@ const execFileAsync = promisify(execFile);
 
 const IMAGE_TIMEOUT_MS = 60_000;
 const VIDEO_TIMEOUT_MS = 10 * 60_000;
-
-export type RatioMode = 'crop' | 'pad' | null;
 
 export interface RenderedImage {
   width: number;
@@ -83,54 +86,6 @@ async function run(
   }
 }
 
-/** Scale so the long edge is at most `maxEdge`, keeping the aspect ratio. */
-function boundLongEdge(maxEdge: number): string {
-  const edge = Math.max(2, Math.floor(maxEdge));
-  return [
-    `scale=w='min(${edge},iw)'`,
-    `h='min(${edge},ih)'`,
-    'force_original_aspect_ratio=decrease',
-    'force_divisible_by=2',
-    'flags=lanczos',
-  ].join(':');
-}
-
-/**
- * Crop or pad to `ratio` (width / height). Crop keeps the centre; pad adds a
- * canvas in `padColor` and never removes a pixel of the source.
- */
-function ratioFilter(ratio: number, mode: Exclude<RatioMode, null>, padColor: string): string {
-  const r = ratio.toFixed(6);
-  if (mode === 'crop') {
-    return [
-      `crop=w='trunc(min(iw,ih*${r})/2)*2'`,
-      `h='trunc(min(ih,iw/${r})/2)*2'`,
-      `x='(iw-ow)/2'`,
-      `y='(ih-oh)/2'`,
-    ].join(':');
-  }
-  return [
-    `pad=w='trunc(max(iw,ih*${r})/2)*2'`,
-    `h='trunc(max(ih,iw/${r})/2)*2'`,
-    `x='(ow-iw)/2'`,
-    `y='(oh-ih)/2'`,
-    `color=${padColor}`,
-  ].join(':');
-}
-
-function filterChain(profile: RenderProfile, mode: RatioMode, padColor: string): string {
-  // Ratio first, then bound the long edge: padding at full resolution and
-  // scaling afterwards keeps the output inside the profile's pixel budget.
-  const filters: string[] = [];
-  if (profile.targetRatio !== null && mode !== null) {
-    filters.push(ratioFilter(profile.targetRatio, mode, padColor));
-  }
-  filters.push(boundLongEdge(profile.maxEdge));
-  // Square pixels, so the player does not stretch a cropped frame.
-  filters.push('setsar=1');
-  return filters.join(',');
-}
-
 async function fileSize(filePath: string): Promise<number> {
   const info = await stat(filePath);
   return info.size;
@@ -172,91 +127,153 @@ async function prepareImageSource(sourcePath: string): Promise<ScratchImage> {
   return { path: converted, cleanup };
 }
 
+/** ffmpeg filters that turn stored pixels upright, by EXIF orientation. */
+const UPRIGHT: Record<number, string> = {
+  2: 'hflip',
+  3: 'hflip,vflip',
+  4: 'vflip',
+  5: 'transpose=0',
+  6: 'transpose=1',
+  7: 'transpose=3',
+  8: 'transpose=2',
+};
+
+async function orientationOf(filePath: string): Promise<number> {
+  const handle = await open(filePath, 'r');
+  try {
+    const buffer = Buffer.alloc(IMAGE_HEADER_BYTES);
+    const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
+    return readImageHeader(buffer.subarray(0, bytesRead))?.orientation ?? 1;
+  } finally {
+    await handle.close();
+  }
+}
+
+/** Places the source in a `width`×`height` frame: cropped to fill it, or inside it. */
+function placement(profile: OutputProfile): string {
+  const { width, height, mode } = profile;
+  if (mode === 'crop') {
+    return (
+      `scale=${width}:${height}:force_original_aspect_ratio=increase:flags=lanczos,` +
+      `crop=${width}:${height}`
+    );
+  }
+  if (mode === 'pad') {
+    return `scale=${width}:${height}:force_original_aspect_ratio=decrease:flags=lanczos`;
+  }
+  return `scale=${width}:${height}:flags=lanczos`;
+}
+
+/** libjpeg quality steps: the first that fits the platform's size limit is used. */
+const JPEG_QUALITY_STEPS = ['2', '5', '9', '15'];
+
 /**
- * One JPEG for one render profile. EXIF rotation is applied (ffmpeg's default,
- * made explicit), then the long edge is bounded, then the ratio is fitted when
- * the profile asks for it and the caller chose a mode.
+ * One JPEG for one profile. The orientation is applied to the pixels, and the
+ * picture is laid over the profile's background, so transparent regions never come
+ * out black.
  */
 export async function renderImage(input: {
   sourcePath: string;
   outPath: string;
-  profile: RenderProfile;
-  mode?: RatioMode;
+  profile: ImageProfile;
 }): Promise<RenderedImage> {
   const { profile } = input;
-  const mode: RatioMode =
-    input.mode !== undefined
-      ? input.mode
-      : profile.targetRatio !== null
-        ? profile.padToRatio
-          ? 'pad'
-          : 'crop'
-        : null;
-
   const source = await prepareImageSource(input.sourcePath);
   try {
     await mkdir(path.dirname(input.outPath), { recursive: true });
-    await run(
-      'ffmpeg',
-      [
-        '-y',
-        '-hide_banner',
-        '-nostdin',
-        '-loglevel',
-        'error',
-        // Rotation metadata is applied to the pixels, not carried over.
-        '-autorotate',
-        '1',
-        '-i',
-        source.path,
-        '-map',
-        '0:v:0',
-        '-frames:v',
-        '1',
-        '-vf',
-        filterChain(profile, mode, 'white'),
-        '-q:v',
-        '3',
-        '-pix_fmt',
-        'yuvj420p',
-        // sRGB-ish tagging: JPEG viewers expect it and Instagram re-encodes to it.
-        '-colorspace',
-        'bt709',
-        '-color_primaries',
-        'bt709',
-        '-color_trc',
-        'iec61966-2-1',
-        '-map_metadata',
-        '-1',
-        input.outPath,
-      ],
-      IMAGE_TIMEOUT_MS,
-    );
+    const turn = UPRIGHT[await orientationOf(source.path)];
+    const filters = [
+      `[0:v]${turn ? `${turn},` : ''}${placement(profile)},format=rgba[picture]`,
+      `color=${profile.background.replace('#', '0x')}:s=${profile.width}x${profile.height},format=rgba[back]`,
+      '[back][picture]overlay=(W-w)/2:(H-h)/2:format=auto:shortest=1,setsar=1[out]',
+    ].join(';');
 
+    for (const quality of JPEG_QUALITY_STEPS) {
+      await run(
+        'ffmpeg',
+        [
+          '-y',
+          '-hide_banner',
+          '-nostdin',
+          '-loglevel',
+          'error',
+          '-noautorotate',
+          '-i',
+          source.path,
+          '-filter_complex',
+          filters,
+          '-map',
+          '[out]',
+          '-frames:v',
+          '1',
+          '-q:v',
+          quality,
+          '-pix_fmt',
+          'yuvj420p',
+          '-map_metadata',
+          '-1',
+          input.outPath,
+        ],
+        IMAGE_TIMEOUT_MS,
+      );
+      if ((await fileSize(input.outPath)) <= profile.maxBytes) break;
+    }
+
+    const sizeBytes = await fileSize(input.outPath);
+    if (sizeBytes > profile.maxBytes) {
+      throw new ApiError(422, 'media_too_large', 'That image is too large for this platform.');
+    }
     const rendered = await probeMedia(input.outPath);
-    return {
-      width: rendered.width ?? 0,
-      height: rendered.height ?? 0,
-      sizeBytes: await fileSize(input.outPath),
-    };
+    return { width: rendered.width ?? 0, height: rendered.height ?? 0, sizeBytes };
   } finally {
     await source.cleanup();
   }
 }
 
 /**
- * One H.264/AAC MP4 for one render profile. Data and subtitle streams are
- * dropped, metadata is not copied, and the file is written for progressive
- * playback (`+faststart`).
+ * The exceptional server-side video conversion. Only the streams the profile marks
+ * are re-encoded; the rest is copied, so moving an index or changing a container
+ * costs a file copy. Encoding is held to two threads to leave the API its memory.
  */
 export async function renderVideo(input: {
   sourcePath: string;
   outPath: string;
-  profile: RenderProfile;
-  mode: RatioMode;
+  profile: VideoProfile;
 }): Promise<RenderedVideo> {
   const { profile } = input;
   await mkdir(path.dirname(input.outPath), { recursive: true });
+
+  const pad =
+    profile.mode === 'pad'
+      ? `,pad=${profile.width}:${profile.height}:(ow-iw)/2:(oh-ih)/2:color=black`
+      : '';
+  const bitrate = profile.videoBitrate ?? 5_000_000;
+  const video =
+    profile.video === 'copy'
+      ? ['-c:v', 'copy']
+      : [
+          '-vf',
+          `${placement(profile)}${pad},setsar=1`,
+          ...(profile.fps ? ['-r', String(profile.fps)] : []),
+          '-c:v',
+          'libx264',
+          '-preset',
+          'veryfast',
+          '-crf',
+          '21',
+          '-maxrate',
+          String(bitrate),
+          '-bufsize',
+          String(bitrate * 2),
+          '-pix_fmt',
+          'yuv420p',
+          '-threads',
+          '2',
+        ];
+  const audio =
+    profile.audio === 'copy'
+      ? ['-c:a', 'copy']
+      : ['-c:a', 'aac', '-b:a', '160k', '-ac', '2', '-ar', '48000'];
 
   await run(
     'ffmpeg',
@@ -275,26 +292,10 @@ export async function renderVideo(input: {
       '0:a:0?',
       '-dn',
       '-sn',
-      '-vf',
-      filterChain(profile, input.mode, 'black'),
-      '-c:v',
-      'libx264',
-      '-preset',
-      'veryfast',
-      '-crf',
-      '23',
-      '-pix_fmt',
-      'yuv420p',
+      ...video,
+      ...audio,
       '-movflags',
       '+faststart',
-      '-c:a',
-      'aac',
-      '-b:a',
-      '128k',
-      '-ac',
-      '2',
-      '-ar',
-      '48000',
       '-map_metadata',
       '-1',
       '-map_chapters',

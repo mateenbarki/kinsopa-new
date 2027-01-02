@@ -2,10 +2,10 @@
  * The one capability config for post types.
  *
  * Everything that decides "can this go there?" lives here: which platforms accept
- * a kind of post, the media rule that applies, the caption limit, and the render
- * profile the media pipeline targets. The composer, the client-side checks and
- * the API validation all call these functions, so a rule can never disagree with
- * itself between the browser and the server.
+ * a kind of post, the media rule that applies and the caption limit. The composer,
+ * the client-side checks and the API validation all call these functions, so a rule
+ * can never disagree with itself between the browser and the server. What a file
+ * must become to satisfy those rules is decided in `media/plan.ts`.
  *
  * Platform facts (sizes, ratios, durations, scopes) stay in `platforms.ts`; this
  * file only decides which of those facts applies to a post type.
@@ -100,6 +100,19 @@ export interface MediaFacts {
   durationSec?: number | null;
   /** A decision the user already made for this platform: crop or pad to fit. */
   fit?: 'crop' | 'pad' | null;
+  /**
+   * Stream details, when they are known. Null or absent means "unknown", which is
+   * never a reason to convert a file.
+   */
+  videoCodec?: string | null;
+  audioCodec?: string | null;
+  fps?: number | null;
+  audioChannels?: number | null;
+  audioSampleRate?: number | null;
+  /** MP4/MOV: the index comes before the media data. */
+  indexFirst?: boolean | null;
+  /** MP4 written in fragments, as browsers record it. */
+  fragmented?: boolean | null;
 }
 
 export interface TargetCheckInput {
@@ -118,7 +131,7 @@ export interface TargetIssue {
 
 const MB = 1024 * 1024;
 
-function formatBytes(bytes: number): string {
+export function formatBytes(bytes: number): string {
   if (bytes >= MB) {
     const value = bytes / MB;
     return `${Number.isInteger(value) ? value : value.toFixed(1)} MB`;
@@ -139,7 +152,7 @@ function ratioOf(facts: MediaFacts): number | null {
   return facts.width / facts.height;
 }
 
-function mimeAllowed(facts: MediaFacts, rule: MediaRule): boolean {
+export function mimeAllowed(facts: MediaFacts, rule: MediaRule): boolean {
   const accepted = [...(rule.accepts ?? []), ...rule.mimeTypes];
   return accepted.some((pattern) =>
     pattern.endsWith('/*')
@@ -345,36 +358,4 @@ export function formatRatio(ratio: number, approx = false): string {
 /** True when the platform can take this many images as one post. */
 export function carouselLimit(platform: PlatformKey, type: PostTypeKey): number {
   return mediaRuleFor(platform, type).image?.max ?? 1;
-}
-
-/**
- * What the media pipeline renders for one platform and post type. The worker
- * converts to `mime`, bounds the long edge and, when the user chose a fit,
- * crops or pads to the platform's own ratio.
- */
-export interface RenderProfile {
-  mime: 'image/jpeg' | 'video/mp4';
-  /** Longest edge, in pixels. */
-  maxEdge: number;
-  /** Ratio to produce when the user asked for a crop or a pad. */
-  targetRatio: number | null;
-  /** True when the output keeps the platform's own ratio bounds. */
-  padToRatio: boolean;
-}
-
-export function renderProfileFor(
-  platform: PlatformKey,
-  type: PostTypeKey,
-  kind: 'image' | 'video',
-  fit: 'crop' | 'pad' | null | undefined,
-): RenderProfile {
-  const caps = PLATFORM_CAPABILITIES[platform];
-  const story = type === 'story';
-  const targetRatio = story ? 9 / 16 : fit === 'pad' || fit === 'crop' ? 4 / 5 : null;
-  return {
-    mime: kind === 'image' ? 'image/jpeg' : 'video/mp4',
-    maxEdge: story ? 1920 : 1440,
-    targetRatio,
-    padToRatio: Boolean(fit),
-  };
 }

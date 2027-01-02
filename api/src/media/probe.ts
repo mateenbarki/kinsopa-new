@@ -9,7 +9,15 @@
 import { execFile } from 'node:child_process';
 import { open } from 'node:fs/promises';
 import { promisify } from 'node:util';
-import { ApiError, badRequest, unavailable } from '../lib/errors.js';
+import {
+  IMAGE_HEADER_BYTES,
+  readImageHeader,
+  readVideoHeader,
+  type ByteReader,
+  type ImageHeader,
+  type VideoHeader,
+} from '@kinsopa/shared';
+import { badRequest, unavailable } from '../lib/errors.js';
 import { diagnosticEvent } from './diagnostics.js';
 import { mediaToolCommand } from './tools.js';
 
@@ -20,12 +28,31 @@ const PROBE_TIMEOUT_MS = 30_000;
 export interface ProbeResult {
   kind: 'image' | 'video';
   mimeType: string;
+  /** As displayed: EXIF orientation and video rotation are applied. */
   width: number | null;
   height: number | null;
   durationSec: number | null;
   videoCodec: string | null;
   audioCodec: string | null;
+  /** What the compatibility planner needs besides the columns of the asset row. */
+  details: ProbeDetails;
 }
+
+export interface ProbeDetails {
+  fps: number | null;
+  audioChannels: number | null;
+  audioSampleRate: number | null;
+  indexFirst: boolean | null;
+  fragmented: boolean;
+}
+
+const NO_DETAILS: ProbeDetails = {
+  fps: null,
+  audioChannels: null,
+  audioSampleRate: null,
+  indexFirst: null,
+  fragmented: false,
+};
 
 interface FfprobeStream {
   codec_type?: string;
@@ -33,7 +60,12 @@ interface FfprobeStream {
   width?: number;
   height?: number;
   duration?: string;
+  avg_frame_rate?: string;
+  channels?: number;
+  sample_rate?: string;
   disposition?: { attached_pic?: number };
+  tags?: { rotate?: string };
+  side_data_list?: { rotation?: number }[];
 }
 
 interface FfprobeOutput {
@@ -151,7 +183,7 @@ async function sniffImageDemuxer(filePath: string): Promise<string | null> {
   }
   if (head.subarray(0, 4).toString('latin1') === 'GIF8') return 'gif';
   if (head.subarray(0, 4).toString('latin1') === 'RIFF' && head.subarray(8, 12).toString('latin1') === 'WEBP') {
-    return 'webp';
+    return 'webp_pipe';
   }
   // AVIF/HEIC are ISO-BMFF; only AVIF has a demuxer of its own here.
   if (head.subarray(4, 8).toString('latin1') === 'ftyp') {
@@ -159,6 +191,38 @@ async function sniffImageDemuxer(filePath: string): Promise<string | null> {
     if (brand === 'avif' || brand === 'avis') return 'avif';
   }
   return null;
+}
+
+/** The container header, read with the same code the browser's planner uses. */
+async function readHeaders(
+  filePath: string,
+): Promise<{ image: ImageHeader | null; video: VideoHeader | null }> {
+  const handle = await open(filePath, 'r');
+  try {
+    const read: ByteReader = async (offset, length) => {
+      const buffer = Buffer.alloc(length);
+      const { bytesRead } = await handle.read(buffer, 0, length, offset);
+      return buffer.subarray(0, bytesRead);
+    };
+    const { size } = await handle.stat();
+    const image = readImageHeader(await read(0, Math.min(size, IMAGE_HEADER_BYTES)));
+    return { image, video: image ? null : await readVideoHeader(read, size) };
+  } finally {
+    await handle.close();
+  }
+}
+
+function frameRateOf(value: string | undefined): number | null {
+  const [count, seconds] = (value ?? '').split('/').map(Number);
+  return count && seconds ? count / seconds : null;
+}
+
+/** True when the frames are stored a quarter turn away from how they are shown. */
+function isSideways(stream: FfprobeStream): boolean {
+  const rotation =
+    stream.side_data_list?.find((entry) => typeof entry.rotation === 'number')?.rotation ??
+    Number(stream.tags?.rotate ?? 0);
+  return Math.abs(Math.round(rotation / 90)) % 2 === 1;
 }
 
 function firstContainer(formatName: string | undefined): string {
@@ -282,14 +346,17 @@ export async function probeMedia(filePath: string): Promise<ProbeResult> {
         `That image is ${codec || container || 'an unknown format'}, which we cannot convert. Use JPEG, PNG, WebP or GIF.`,
       );
     }
+    const { image } = await readHeaders(filePath);
     return {
       kind: 'image',
       mimeType,
-      width,
-      height,
+      // ffprobe reports the stored pixels; the header also knows the orientation.
+      width: image?.width ?? width,
+      height: image?.height ?? height,
       durationSec: null,
       videoCodec: codec || null,
       audioCodec: null,
+      details: NO_DETAILS,
     };
   }
 
@@ -301,14 +368,25 @@ export async function probeMedia(filePath: string): Promise<ProbeResult> {
     );
   }
 
+  const { video } = await readHeaders(filePath);
+  const sideways = isSideways(videoStream);
   return {
     kind: 'video',
-    mimeType,
-    width,
-    height,
+    // ffprobe has one name for MP4 and MOV and one for WebM and Matroska; the
+    // header says which of the two it is, and platforms treat them differently.
+    mimeType: video?.mimeType ?? mimeType,
+    width: sideways ? height : width,
+    height: sideways ? width : height,
     durationSec: numberOf(output.format?.duration) ?? numberOf(videoStream.duration),
     videoCodec: codec || null,
     audioCodec: (audioStream?.codec_name ?? '').toLowerCase() || null,
+    details: {
+      fps: frameRateOf(videoStream.avg_frame_rate),
+      audioChannels: audioStream?.channels ?? null,
+      audioSampleRate: numberOf(audioStream?.sample_rate),
+      indexFirst: video?.moovFirst ?? null,
+      fragmented: video?.fragmented ?? false,
+    },
   };
 }
 

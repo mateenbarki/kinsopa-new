@@ -20,16 +20,18 @@
  * 4. **Deletion is idempotent and retried.** A failed delete is recorded with an
  *    attempt count and a backoff; deleting an already-deleted key is not an error.
  *
- * Only `tmp/` objects are managed here. A user's original uploads live under
- * `media/` and follow the asset retention sweep in `services/media.ts`.
+ * Holds and windows apply to `tmp/` objects only. Whether an uploaded file under
+ * `media/` is still needed is decided in `asset-retention.ts`; once it is not, its
+ * deletion is queued here so a bucket that fails to answer is asked again. Those
+ * deletions are never given up on: no lifecycle rule covers `media/`.
  */
 
-import { and, eq, gt, inArray, sql } from 'drizzle-orm';
+import { and, eq, gt, inArray, ne, sql } from 'drizzle-orm';
 import type { PlatformKey } from '@kinsopa/shared';
 import { db } from '../db/client.js';
-import { mediaObjectRefs, mediaObjects } from '../db/schema.js';
+import { mediaAssets, mediaObjectRefs, mediaObjects } from '../db/schema.js';
 import { env } from '../env.js';
-import { mediaStore, countClassA, isTempObjectKey, publishingMediaStore } from '../media/storage.js';
+import { countClassA, isTempObjectKey, publishingMediaStore } from '../media/storage.js';
 import { scrub } from './adapters/http.js';
 
 export interface LifecycleLogger {
@@ -159,7 +161,7 @@ export interface DeleteOutcome {
   failed: number;
 }
 
-interface ObjectRow {
+export interface QueuedObject {
   id: string;
   key: string;
   attempts: number;
@@ -172,9 +174,9 @@ interface ObjectRow {
  * row update leaves work the next sweep retries — the store's delete is
  * idempotent, so a second attempt on a missing key succeeds.
  */
-async function deleteObjects(
-  rows: ObjectRow[],
-  log: LifecycleLogger,
+export async function deleteQueuedObjects(
+  rows: QueuedObject[],
+  log: LifecycleLogger = silent,
 ): Promise<DeleteOutcome> {
   const outcome: DeleteOutcome = { deleted: 0, failed: 0 };
 
@@ -209,7 +211,7 @@ async function deleteObjects(
         })
         .where(eq(mediaObjects.id, row.id));
       outcome.failed += 1;
-      log.warn('temporary media delete failed', { objectId: row.id, attempts, message });
+      log.warn('media delete failed', { objectId: row.id, attempts, message });
     }
   }
 
@@ -225,7 +227,7 @@ async function deleteObjects(
  * seven platforms keeps its render until the last of those jobs has started and
  * finished, however far apart the queue runs them.
  */
-function freeObjectRows(input: { ids?: string[]; limit: number }): Promise<ObjectRow[]> {
+function freeObjectRows(input: { ids?: string[]; limit: number }): Promise<QueuedObject[]> {
   const conditions = [
     eq(mediaObjects.state, 'stored'),
     gt(mediaObjects.expiresAt, new Date()),
@@ -243,7 +245,7 @@ function freeObjectRows(input: { ids?: string[]; limit: number }): Promise<Objec
 }
 
 /** Objects past their window, or deletions that are due for another attempt. */
-async function dueDeletions(limit: number): Promise<ObjectRow[]> {
+async function dueDeletions(limit: number): Promise<QueuedObject[]> {
   const result = await db.execute(sql`
     select o.id, o.key, o.attempts
       from media_objects o
@@ -253,13 +255,13 @@ async function dueDeletions(limit: number): Promise<ObjectRow[]> {
          or (
            o.state in ('deleting', 'failed')
            and coalesce(o.next_attempt_at, now()) <= now()
-           and o.attempts < ${env.R2_DELETE_MAX_ATTEMPTS}
+           and (o.attempts < ${env.R2_DELETE_MAX_ATTEMPTS} or o.key not like 'tmp/%')
          )
        )
      order by coalesce(o.next_attempt_at, o.expires_at) asc
      limit ${Math.max(1, limit)}
   `);
-  return result.rows as unknown as ObjectRow[];
+  return result.rows as unknown as QueuedObject[];
 }
 
 /**
@@ -283,7 +285,7 @@ export async function releaseJobObjects(
   const free = await freeObjectRows({ ids: objectIds, limit: objectIds.length });
 
   if (free.length > 0) {
-    const outcome = await deleteObjects(free, log);
+    const outcome = await deleteQueuedObjects(free, log);
     if (outcome.deleted > 0) {
       log.info('temporary publishing media deleted', {
         jobId,
@@ -311,8 +313,8 @@ export interface SweepResult {
  * 2. deletes objects whose window has closed, whatever still holds them;
  * 3. deletes objects nobody holds and no sibling job can reuse;
  * 4. retries deletions that failed, with backoff, up to `R2_DELETE_MAX_ATTEMPTS`;
- * 5. drops rows that are past their usefulness, and gives up on a deletion that
- *    exhausted its attempts — the lifecycle rule is the backstop there.
+ * 5. drops rows that are past their usefulness, and gives up on a `tmp/` deletion
+ *    that exhausted its attempts — the lifecycle rule is the backstop there.
  */
 export async function sweepTempMedia(
   log: LifecycleLogger = silent,
@@ -334,11 +336,11 @@ export async function sweepTempMedia(
 
   const expired = await dueDeletions(limit);
   const free = await freeObjectRows({ limit });
-  const targets = new Map<string, ObjectRow>();
+  const targets = new Map<string, QueuedObject>();
   for (const row of [...expired, ...free]) targets.set(row.id, row);
 
   if (targets.size > 0) {
-    const outcome = await deleteObjects([...targets.values()], log);
+    const outcome = await deleteQueuedObjects([...targets.values()], log);
     result.deleted = outcome.deleted;
     result.failed = outcome.failed;
   }
@@ -346,7 +348,7 @@ export async function sweepTempMedia(
   const purged = await db.execute(sql`
     delete from media_objects
      where (state = 'deleted' and coalesce(deleted_at, updated_at) < now() - (${ROW_RETENTION_MS} * interval '1 millisecond'))
-        or (state = 'failed' and attempts >= ${env.R2_DELETE_MAX_ATTEMPTS}
+        or (state = 'failed' and key like 'tmp/%' and attempts >= ${env.R2_DELETE_MAX_ATTEMPTS}
             and updated_at < now() - (${ROW_RETENTION_MS} * interval '1 millisecond'))
     returning id
   `);
@@ -355,35 +357,43 @@ export async function sweepTempMedia(
   return result;
 }
 
+type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0];
+
 /**
- * Removes every object that belongs to one asset: its temporary renders and,
- * when `originalKey` is given, the original itself. Used when a user deletes an
- * upload and by the retention sweep for an upload nothing references.
+ * Queues the deletion of everything stored for one asset — the uploaded file and its
+ * temporary copies — in the caller's transaction. Pass the result to
+ * `deleteQueuedObjects` after the commit; whatever that misses, the sweep retries.
  */
-export async function deleteAssetObjects(input: {
-  assetId: string;
-  originalKey?: string;
-  log?: LifecycleLogger;
-}): Promise<number> {
-  const log = input.log ?? silent;
-  const rows = await db
-    .select({ id: mediaObjects.id, key: mediaObjects.key, attempts: mediaObjects.attempts })
-    .from(mediaObjects)
-    .where(eq(mediaObjects.assetId, input.assetId));
+export async function queueAssetObjects(
+  tx: Transaction,
+  asset: Pick<
+    typeof mediaAssets.$inferSelect,
+    'id' | 'workspaceId' | 'storageKey' | 'mime' | 'sizeBytes'
+  >,
+): Promise<QueuedObject[]> {
+  const now = new Date();
+  const queued = { state: 'deleting' as const, attempts: 0, nextAttemptAt: now, updatedAt: now };
+  const fields = { id: mediaObjects.id, key: mediaObjects.key, attempts: mediaObjects.attempts };
 
-  const outcome = rows.length > 0 ? await deleteObjects(rows, log) : { deleted: 0, failed: 0 };
+  const copies = await tx
+    .update(mediaObjects)
+    .set(queued)
+    .where(and(eq(mediaObjects.assetId, asset.id), ne(mediaObjects.state, 'deleted')))
+    .returning(fields);
+  const original = await tx
+    .insert(mediaObjects)
+    .values({
+      workspaceId: asset.workspaceId,
+      assetId: asset.id,
+      key: asset.storageKey,
+      profile: 'original',
+      mime: asset.mime,
+      sizeBytes: asset.sizeBytes,
+      expiresAt: now,
+      ...queued,
+    })
+    .onConflictDoUpdate({ target: mediaObjects.key, set: queued })
+    .returning(fields);
 
-  if (input.originalKey) {
-    try {
-      await mediaStore().deleteObject(input.originalKey);
-      countClassA();
-    } catch (error) {
-      log.warn('original media delete failed', {
-        assetId: input.assetId,
-        message: scrub(error instanceof Error ? error.message : 'unknown error'),
-      });
-    }
-  }
-
-  return outcome.deleted;
+  return [...copies.filter((row) => row.key !== asset.storageKey), ...original];
 }

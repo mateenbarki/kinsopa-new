@@ -1,0 +1,134 @@
+/**
+ * Reading a file the user picked, without sending it anywhere.
+ *
+ * Only headers are read: enough to know what the file is and what each platform
+ * would say about it. The file stays on the device until the user posts.
+ */
+import {
+  IMAGE_HEADER_BYTES,
+  readImageHeader,
+  readVideoHeader,
+  type ByteReader,
+  type MediaFacts,
+} from '@kinsopa/shared';
+
+/** Fallback when the browser reports no type (common for HEIC and drag/drop). */
+export function guessMime(fileName: string): string {
+  const extension = fileName.split('.').pop()?.toLowerCase() ?? '';
+  const known: Record<string, string> = {
+    jpg: 'image/jpeg',
+    jpeg: 'image/jpeg',
+    png: 'image/png',
+    webp: 'image/webp',
+    gif: 'image/gif',
+    heic: 'image/heic',
+    heif: 'image/heif',
+    mp4: 'video/mp4',
+    m4v: 'video/mp4',
+    mov: 'video/quicktime',
+    webm: 'video/webm',
+    mkv: 'video/x-matroska',
+  };
+  return known[extension] ?? 'application/octet-stream';
+}
+
+export function kindForFile(file: File): 'image' | 'video' | null {
+  const mime = file.type || guessMime(file.name);
+  if (mime.startsWith('image/')) return 'image';
+  if (mime.startsWith('video/')) return 'video';
+  return null;
+}
+
+/** Reads ranges of a file as they are asked for, never the whole of it. */
+export function blobReader(blob: Blob): ByteReader {
+  return async (offset, length) =>
+    new Uint8Array(await blob.slice(offset, offset + length).arrayBuffer());
+}
+
+/** A file the user has to replace; the message says why. */
+export class UnreadableFileError extends Error {
+  override name = 'UnreadableFileError';
+}
+
+async function inspectImage(file: File): Promise<MediaFacts> {
+  const header = readImageHeader(
+    new Uint8Array(await file.slice(0, IMAGE_HEADER_BYTES).arrayBuffer()),
+  );
+  let width = header?.width ?? null;
+  let height = header?.height ?? null;
+  if (!width || !height) {
+    // HEIC and AVIF keep their size where only a decoder finds it, and whether this
+    // browser has one decides whether the photo can be used here at all.
+    try {
+      const bitmap = await createImageBitmap(file);
+      width = bitmap.width;
+      height = bitmap.height;
+      bitmap.close();
+    } catch {
+      throw new UnreadableFileError(
+        header?.mimeType === 'image/heic'
+          ? 'This browser cannot open HEIC photos. Export it as JPEG.'
+          : 'This is not an image this browser can open.',
+      );
+    }
+  }
+  return {
+    kind: 'image',
+    mimeType: header?.mimeType ?? (file.type || guessMime(file.name)),
+    sizeBytes: file.size,
+    width,
+    height,
+    durationSec: null,
+  };
+}
+
+/**
+ * The length of a recording that does not state it, asked of the browser's own
+ * player. Null when the player cannot tell either.
+ */
+function playerDuration(file: File): Promise<number | null> {
+  return new Promise((resolve) => {
+    const url = URL.createObjectURL(file);
+    const video = document.createElement('video');
+    const finish = (value: number | null) => {
+      clearTimeout(timer);
+      video.removeAttribute('src');
+      URL.revokeObjectURL(url);
+      resolve(value);
+    };
+    const timer = setTimeout(() => finish(null), 5000);
+    const read = () => {
+      if (Number.isFinite(video.duration) && video.duration > 0) finish(video.duration);
+      // A live recording reports Infinity until something seeks past its end.
+      else video.currentTime = 1e9;
+    };
+    video.preload = 'metadata';
+    video.onloadedmetadata = read;
+    video.ondurationchange = () => {
+      if (Number.isFinite(video.duration)) read();
+    };
+    video.onerror = () => finish(null);
+    video.src = url;
+  });
+}
+
+async function inspectVideo(file: File): Promise<MediaFacts> {
+  const header = await readVideoHeader(blobReader(file), file.size);
+  if (!header || !header.width || !header.height) {
+    throw new UnreadableFileError('This is not a video we can read. Use MP4, MOV or WebM.');
+  }
+  const { moovFirst, durationSec, ...details } = header;
+  return {
+    kind: 'video',
+    sizeBytes: file.size,
+    ...details,
+    durationSec: durationSec ?? (await playerDuration(file)),
+    indexFirst: moovFirst,
+  };
+}
+
+/** What the file really is. Throws `UnreadableFileError` when it cannot be used. */
+export function inspectFile(file: File, kind: 'image' | 'video'): Promise<MediaFacts> {
+  if (file.size === 0) return Promise.reject(new UnreadableFileError('This file is empty.'));
+  return kind === 'image' ? inspectImage(file) : inspectVideo(file);
+}

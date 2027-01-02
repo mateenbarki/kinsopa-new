@@ -1,6 +1,8 @@
+import type { ServerRenderLimits } from './media/plan.js';
 import type { PlatformAvailability } from './platforms.js';
 import type { PostTypeKey } from './postRules.js';
 import type { Role } from './roles.js';
+import type { LocalMediaNote } from './schemas.js';
 import type { PostStatus, VariantStatus } from './index.js';
 
 export interface UserDTO {
@@ -141,11 +143,17 @@ export interface MediaAssetDTO {
   createdAt: string;
 }
 
+/** What the server accepts, so the browser can prepare files that will fit. */
+export interface MediaLimitsDTO {
+  maxUploadBytes: number;
+  serverRender: ServerRenderLimits;
+}
+
 export interface UploadSessionDTO {
   assetId: string;
   /** Bytes per part; the browser slices the file itself. */
   partSize: number;
-  /** One signed URL per part, in order. */
+  /** One signed URL per part that is still missing; `index` is its part number. */
   parts: { index: number; url: string }[];
   expiresAt: string;
 }
@@ -163,6 +171,11 @@ export interface PostDTO {
   scheduledAt: string | null;
   timeZone: string | null;
   variants: PostVariantDTO[];
+  /**
+   * Files of a draft that were never uploaded: they exist only on the device where
+   * it was saved. Names, not content.
+   */
+  localMedia: LocalMediaNote[];
 }
 
 export interface UsageDTO {

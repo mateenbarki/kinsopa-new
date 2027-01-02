@@ -105,6 +105,16 @@ const envSchema = z.object({
   R2_DELETE_MAX_ATTEMPTS: z.coerce.number().int().min(1).max(20).default(8),
   /** Hours an unreferenced asset is kept before the cleanup sweep removes it. */
   MEDIA_RETENTION_HOURS: z.coerce.number().int().min(1).max(8760).default(720),
+  /** Hours the files of a failed post are kept so it can be retried by hand. */
+  MEDIA_FAILED_RETENTION_HOURS: z.coerce.number().int().min(1).max(8760).default(168),
+
+  /**
+   * Limits of the exceptional server-side video conversion. The browser converts
+   * what a platform needs; these keep the fallback inside a 512 MB container.
+   */
+  SERVER_RENDER_MAX_MB: z.coerce.number().int().min(1).max(2048).default(250),
+  SERVER_RENDER_MAX_SECONDS: z.coerce.number().int().min(1).max(7200).default(600),
+  SERVER_RENDER_MAX_EDGE: z.coerce.number().int().min(480).max(8192).default(2560),
 
   /**
    * Starts the in-process worker: publish jobs, provider polling and the media

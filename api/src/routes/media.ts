@@ -18,8 +18,10 @@ import {
   createUploadSession,
   deleteAsset,
   listAssets,
+  mediaLimits,
   mediaStreamFor,
   partSizeBytes,
+  resumeUploadSession,
 } from '../services/media.js';
 import { diagnosticEvent, runUploadStep } from '../media/diagnostics.js';
 import { encodePartToken, verifyMediaToken, verifyPartToken } from '../media/sign.js';
@@ -146,6 +148,18 @@ export const mediaRoutes: FastifyPluginAsync = async (app) => {
       },
     );
     return { asset };
+  });
+
+  /** Fresh links for the parts an interrupted upload still misses. */
+  app.get('/v1/workspaces/:workspaceId/media/:mediaId/upload', async (request) => {
+    const { workspace } = await requireWorkspaceAccess(request, 'post:write');
+    const { mediaId } = request.params as { mediaId: string };
+    return resumeUploadSession(workspace.id, mediaId);
+  });
+
+  app.get('/v1/workspaces/:workspaceId/media/limits', async (request) => {
+    await requireWorkspaceAccess(request, 'post:read');
+    return mediaLimits();
   });
 
   app.get('/v1/workspaces/:workspaceId/media', async (request) => {
