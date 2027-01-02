@@ -95,6 +95,26 @@ The composer must then:
 
 That is why `tiktok` is the platform with the most `options` on the variant.
 
+### Commercial content disclosure
+
+`post_info` carries two independent booleans, and they are not interchangeable:
+
+| Field | Composer checkbox | Means |
+| --- | --- | --- |
+| `brand_organic_toggle` | "Your brand is being promoted" | the creator is promoting their own business |
+| `brand_content_toggle` | "This is a paid partnership" | the creator is paid by a third-party brand |
+
+Both default to off, and either, both or neither may be sent. Kinsopa stores them on the
+variant as `brandOrganicToggle` and `brandContentToggle` and passes them through unchanged on
+both the video init and the photo init call.
+
+The composer had the two boxes swapped before `TIKTOK_DISCLOSURE_VERSION = 2`
+(`shared/src/platforms.ts`), so a value saved then names the wrong disclosure. Options written
+since carry `commercialDisclosureVersion: 2`; a saved or scheduled post that holds a disclosure
+without that marker is refused with `commercial_disclosure_unconfirmed` rather than published
+with a disclosure nobody can vouch for, and the composer drops the old values and asks the user
+to tick the right box again.
+
 ## 5. Publishing a video — direct post
 
 ```

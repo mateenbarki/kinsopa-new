@@ -43,12 +43,8 @@ jobs:
       - name: Typecheck
         run: pnpm -r typecheck
 
-      - name: Migrate
-        run: pnpm --filter @kinsopa/api db:migrate
-
-      - name: Seed plans
-        run: pnpm --filter @kinsopa/api db:seed
-
+      # The API suite recreates and migrates its own database (`<name>_test`, see
+      # api/test/global-setup.ts), so there is nothing to prepare here.
       - name: API tests
         run: pnpm --filter @kinsopa/api test
 
