@@ -26,7 +26,7 @@ Read this file first. Every other file in the folder goes deeper.
 | Token encryption | `api/src/lib/crypto.ts` | AES-256-GCM `seal` / `open`, `randomToken`, `constantTimeEquals` |
 | Post-type rules | `shared/src/postRules.ts` | Which platform takes which post type, the media rule that applies, caption/hashtag limits, `checkTarget` — the same answer in the composer and the API |
 | Token access | `api/src/services/tokens.ts` | Reads and decrypts a bundle, refreshes it under a per-account advisory lock, flags `reconnect_needed` |
-| Media pipeline | `api/src/media/` (`probe.ts`, `storage.ts`, `sign.ts`), `api/src/services/media.ts`, `api/src/routes/media.ts` | Signed upload, ffprobe checks, private R2 storage. Conversion: `web/src/lib/media/`, in the browser only |
+| Media pipeline | `api/src/media/` (`probe.ts`, `storage.ts`, `sign.ts`), `api/src/services/media.ts`, `api/src/routes/media.ts` | Signed upload, file checks, private R2 storage. Conversion: `web/src/lib/media/`, in the browser only |
 | Publish engine | `api/src/publish/engine.ts`, `api/src/publish/worker.ts`, `api/src/routes/publish.ts` | Targets, variants, jobs, attempts, retries with backoff, idempotency, cancel, in-process scheduler and provider polling |
 | Platform adapters | `api/src/publish/adapters/{facebook,instagram,tiktok}.ts` | One `publish()` / `checkStatus()` per live platform |
 | Queue | `api/src/jobs/queue.ts` | pg-boss bootstrap (optional; the in-process worker is what runs jobs) |
@@ -47,7 +47,7 @@ Read this file first. Every other file in the folder goes deeper.
 | Connections list / disconnect / account groups | **Built** (database only) |
 | OAuth connect flow (authorize → callback → store tokens) | **Built for Facebook and Instagram**: Facebook through Facebook Login (Pages), Instagram through the Instagram API with Unified Login — the client logs in with Instagram, picks a business portfolio and the account to share, and needs no Facebook Page. Other platforms have no provider code yet |
 | Publishing adapters | **Built for Facebook, Instagram and TikTok** (`api/src/publish/adapters/`). No adapter exists for Threads, LinkedIn, YouTube or Pinterest |
-| Media relay (upload, checks, signed URLs, cleanup) | **Built** — multipart upload, ffprobe facts, conversion in the browser, TikTok photo relay, retention and optional cleanup |
+| Media relay (upload, checks, signed URLs, cleanup) | **Built** — multipart upload, file checks, conversion in the browser, TikTok photo relay, retention and optional cleanup |
 | Publishing engine (jobs, retries, statuses, polling, cancel) | **Built** — per-target variants, one job per variant, backoff, idempotency keys, in-process worker |
 | Scheduling | **Built in the engine** (a future `scheduledAt` queues the job and the worker picks it up when due) — no calendar view; see `scheduling.md` |
 | Billing (Polar) | Built, not yet exercised against Polar |
@@ -95,7 +95,7 @@ request-per-minute limits (creator info 20/min, post init 6/min, status 30/min),
   capped by `MAX_UPLOAD_MB` (default 250).
 - A file a platform accepts is published unchanged. Otherwise the browser converts it before the
   upload: [media-preparation.md](./media-preparation.md).
-- The API never converts media. It checks every upload with `ffprobe` and refuses to publish a file
+- The API never converts media. It checks every upload itself, without FFmpeg or ffprobe, and refuses to publish a file
   its platform would not take.
 - HEIC/HEIF photos are opened by the browser, or by a decoder it loads for them, and become JPEG.
   Without it the upload fails with "HEIC images are not supported on this server yet —

@@ -156,7 +156,7 @@ export interface MediaLimitsDTO {
 export interface StoredMediaDTO {
   assetId: string;
   fileName: string;
-  /** What ffprobe found in the stored bytes. */
+  /** What the API read from the stored bytes. */
   facts: MediaFacts;
   /** Signed and short-lived. */
   url: string;

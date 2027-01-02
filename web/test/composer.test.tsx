@@ -4,25 +4,24 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { PostDTO, PostTypeKey } from '@kinsopa/shared';
 import { MediaDropZone } from '../src/components/composer/MediaDropZone';
 import { useComposer } from '../src/components/composer/useComposer';
-import { account, phoneVideo, pngFile, post, variant } from './helpers';
+import { InspectionWorker, account, phoneVideo, pngFile, post, variant } from './helpers';
 import { objectUrls } from './setup';
 
 const accounts = [account('facebook'), account('instagram')];
 const fetchSpy = vi.fn();
 const xhrSpy = vi.fn();
-const workerSpy = vi.fn();
 
 beforeEach(() => {
-  for (const spy of [fetchSpy, xhrSpy, workerSpy]) spy.mockReset();
+  for (const spy of [fetchSpy, xhrSpy]) spy.mockReset();
   vi.stubGlobal('fetch', fetchSpy);
   vi.stubGlobal('XMLHttpRequest', class { constructor() { xhrSpy(); } });
-  vi.stubGlobal('Worker', class { constructor() { workerSpy(); } });
+  vi.stubGlobal('Worker', InspectionWorker);
 });
 
 const nothingWasSent = () => {
   expect(fetchSpy).not.toHaveBeenCalled();
   expect(xhrSpy).not.toHaveBeenCalled();
-  expect(workerSpy).not.toHaveBeenCalled();
+  expect(InspectionWorker.tasks.every((task) => task === 'video')).toBe(true);
 };
 
 const compose = (postType: PostTypeKey, draft: PostDTO | null = null) =>

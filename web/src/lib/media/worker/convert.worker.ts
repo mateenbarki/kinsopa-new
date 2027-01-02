@@ -1,5 +1,5 @@
 /**
- * All conversion happens here, off the page's thread. One worker does one thing and is
+ * Videos are inspected and everything is converted here, off the page's thread. One worker does one thing and is
  * then thrown away, which also is how a conversion is cancelled.
  *
  * Whatever only some files need is imported at the moment one of them does.

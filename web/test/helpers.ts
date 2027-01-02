@@ -1,4 +1,6 @@
 import type { MediaFacts, PostDTO, PostVariantDTO, SocialAccountDTO } from '@kinsopa/shared';
+import { describeVideo } from '../src/lib/media/worker/describeVideo';
+import type { WorkerRequest, WorkerResponse } from '../src/lib/media/worker/messages';
 import phoneUrl from './fixtures/phone.mov?url&inline';
 import recordingUrl from './fixtures/recording.mkv?url&inline';
 
@@ -13,6 +15,22 @@ function fromDataUrl(url: string, name: string, type: string): File {
 export const phoneVideo = () => fromDataUrl(phoneUrl, 'phone.mov', 'video/quicktime');
 /** The same streams in a container no platform but TikTok's WebM cousin takes. */
 export const screenRecording = () => fromDataUrl(recordingUrl, 'recording.mkv', 'video/x-matroska');
+
+/** The worker's own inspection of a video, without a thread of its own. Does nothing else. */
+export class InspectionWorker {
+  static tasks: WorkerRequest['task'][] = [];
+  onmessage: (event: { data: WorkerResponse }) => void = () => {};
+  onerror = () => {};
+  postMessage(request: WorkerRequest) {
+    InspectionWorker.tasks.push(request.task);
+    if (request.task !== 'video') return this.onerror();
+    void describeVideo(request.file).then(
+      (facts) => this.onmessage({ data: { type: 'video', facts } }),
+      (error: Error) => this.onmessage({ data: { type: 'error', unsupported: false, message: error.message } }),
+    );
+  }
+  terminate() {}
+}
 
 /** A real PNG header for any size; the pixels are never decoded in these tests. */
 export function pngFile(name = 'photo.png', width = 1600, height = 1200): File {

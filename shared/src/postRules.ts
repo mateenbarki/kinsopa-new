@@ -90,7 +90,10 @@ export function hashtagLimitFor(platform: PlatformKey): number {
   return PLATFORM_CAPABILITIES[platform].text.maxHashtags;
 }
 
-/** Facts about one uploaded file, read server-side by the media pipeline. */
+/**
+ * Facts about one file. The browser reads them to prepare a post; the API reads its own
+ * from the stored bytes and never takes them from a client.
+ */
 export interface MediaFacts {
   kind: 'image' | 'video';
   mimeType: string;
@@ -113,6 +116,10 @@ export interface MediaFacts {
   indexFirst?: boolean | null;
   /** MP4 written in fragments, as browsers record it. */
   fragmented?: boolean | null;
+  /** Clockwise, in degrees. Width and height already have it applied. */
+  rotation?: number | null;
+  /** How many there are. The codec, channels and rate above are those of the first. */
+  audioTracks?: number | null;
 }
 
 export interface TargetCheckInput {

@@ -122,12 +122,12 @@ const HEIC_BRANDS = new Set(['heic', 'heix', 'heim', 'heis', 'hevc', 'hevx', 'mi
 export function readImageHeader(bytes: Uint8Array): ImageHeader | null {
   if (bytes.length < 12) return null;
   if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return jpeg(bytes);
-  if (bytes[0] === 0x89 && ascii(bytes, 1, 3) === 'PNG') {
-    if (bytes.length < 24) return upright('image/png', 0, 0);
+  if (ascii(bytes, 0, 8) === '\x89PNG\r\n\x1a\n') {
+    if (bytes.length < 24 || ascii(bytes, 12, 4) !== 'IHDR') return upright('image/png', 0, 0);
     const view = viewOf(bytes);
     return upright('image/png', view.getUint32(16), view.getUint32(20));
   }
-  if (ascii(bytes, 0, 4) === 'GIF8') {
+  if (['GIF87a', 'GIF89a'].includes(ascii(bytes, 0, 6))) {
     const view = viewOf(bytes);
     return upright('image/gif', view.getUint16(6, true), view.getUint16(8, true));
   }

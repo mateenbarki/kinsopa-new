@@ -1,7 +1,7 @@
 /**
  * How long an uploaded file stays, and how an interrupted upload continues.
  *
- * Postgres, ffprobe and the services are real; only the bucket is in memory, so each
+ * Postgres, the file check and the services are real; only the bucket is in memory, so each
  * test can see exactly what is stored and can make the bucket fail.
  */
 import { randomUUID } from 'node:crypto';

@@ -19,7 +19,7 @@ export interface VideoHeader {
   width: number | null;
   height: number | null;
   durationSec: number | null;
-  /** ffprobe's names: `h264`, `hevc`, `vp9`, `aac`, `opus`, … */
+  /** FFmpeg's names: `h264`, `hevc`, `vp9`, `aac`, `opus`, … */
   videoCodec: string | null;
   audioCodec: string | null;
   fps: number | null;

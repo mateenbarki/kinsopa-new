@@ -1,32 +1,17 @@
-/**
- * The compatibility planner and the header readers it depends on.
- *
- * The readers run on files ffmpeg really wrote, and are compared with what ffprobe
- * says about the same file: the browser trusts the readers, the API trusts ffprobe,
- * and the two must not plan different things.
- */
-import { execFile } from 'node:child_process';
-import { mkdtemp, open, readFile, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import path from 'node:path';
-import { promisify } from 'node:util';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+/** The compatibility planner. The header readers it depends on: `media-processing.test.ts`. */
+import { describe, expect, it } from 'vitest';
 import {
   frameFor,
   localSupport,
   planMedia,
   planPublish,
   profileKey,
-  readImageHeader,
-  readVideoHeader,
   type MediaFacts,
   type PlatformKey,
   type VideoProfile,
 } from '@kinsopa/shared';
-import { probeMedia } from '../src/media/probe.js';
 
 const MB = 1024 * 1024;
-const run = promisify(execFile);
 
 const image = (overrides: Partial<MediaFacts> = {}): MediaFacts => ({
   kind: 'image',
@@ -347,98 +332,5 @@ describe('who can do the conversion', () => {
     const profile = plan(video({ indexFirst: false }), 'instagram', 'video').profile!;
     const none = { worker: true, encodeH264: false, encodeAac: false, decodeVideo: [] };
     expect(localSupport(profile, video(), none).supported).toBe(true);
-  });
-});
-
-describe('header readers', () => {
-  let dir = '';
-  const at = (name: string) => path.join(dir, name);
-  const ffmpeg = (...args: string[]) => run('ffmpeg', ['-y', '-v', 'error', ...args]);
-  const clip = ['-f', 'lavfi', '-i', 'testsrc=size=640x360:rate=30', '-f', 'lavfi', '-i', 'sine=r=44100'];
-  const h264 = ['-t', '2', '-c:v', 'libx264', '-pix_fmt', 'yuv420p'];
-
-  async function header(name: string) {
-    const handle = await open(at(name), 'r');
-    try {
-      const { size } = await handle.stat();
-      let largest = 0;
-      const result = await readVideoHeader(async (offset, length) => {
-        largest = Math.max(largest, length);
-        const buffer = Buffer.alloc(length);
-        const { bytesRead } = await handle.read(buffer, 0, length, offset);
-        return buffer.subarray(0, bytesRead);
-      }, size);
-      return { ...result!, largest };
-    } finally {
-      await handle.close();
-    }
-  }
-
-  beforeAll(async () => {
-    dir = await mkdtemp(path.join(tmpdir(), 'kinsopa-plan-test-'));
-    await ffmpeg(...clip, ...h264, '-c:a', 'aac', '-movflags', '+faststart', at('fast.mp4'));
-    await ffmpeg(...clip, ...h264, '-c:a', 'aac', at('late.mov'));
-    await ffmpeg(...clip, ...h264, '-c:a', 'libmp3lame', at('mp3.mp4'));
-    await ffmpeg(...clip, ...h264, '-c:a', 'pcm_s16le', at('pcm.mov'));
-    await ffmpeg(...clip, ...h264, '-c:a', 'aac', '-movflags', 'frag_keyframe+empty_moov', at('frag.mp4'));
-    await ffmpeg(...clip, '-t', '2', '-c:v', 'libx265', '-tag:v', 'hvc1', '-c:a', 'aac', at('hevc.mp4'));
-    await ffmpeg(...clip, '-t', '2', '-c:v', 'libvpx-vp9', '-c:a', 'libopus', at('vp9.webm'));
-    await ffmpeg(...clip, ...h264, '-c:a', 'aac', at('h264.mkv'));
-    await ffmpeg('-i', at('fast.mp4'), '-c', 'copy', '-metadata:s:v', 'rotate=90', at('turned.mp4'));
-    for (const name of ['still.png', 'still.webp', 'still.jpg', 'still.gif']) {
-      await ffmpeg('-f', 'lavfi', '-i', 'testsrc=size=321x123:rate=1', '-frames:v', '1', at(name));
-    }
-  }, 120_000);
-  afterAll(() => rm(dir, { recursive: true, force: true }));
-
-  it.each([
-    ['fast.mp4', 'video/mp4', 'h264', 'aac', true],
-    ['late.mov', 'video/quicktime', 'h264', 'aac', false],
-    ['mp3.mp4', 'video/mp4', 'h264', 'mp3', false],
-    ['hevc.mp4', 'video/mp4', 'hevc', 'aac', false],
-    ['vp9.webm', 'video/webm', 'vp9', 'opus', null],
-    ['h264.mkv', 'video/x-matroska', 'h264', 'aac', null],
-    ['turned.mp4', 'video/mp4', 'h264', 'aac', false],
-  ])('agrees with ffprobe about %s', async (name, mimeType, videoCodec, audioCodec, moovFirst) => {
-    const [read, probe] = [await header(name), await probeMedia(at(name))];
-    expect(read).toMatchObject({ mimeType, videoCodec, audioCodec, moovFirst });
-    expect(probe).toMatchObject({ mimeType, videoCodec, audioCodec });
-    expect([read.width, read.height]).toEqual([probe.width, probe.height]);
-    expect(read.durationSec).toBeCloseTo(probe.durationSec!, 1);
-    expect(read.fps ?? 30).toBeCloseTo(probe.details.fps!, 0);
-    // MP3 inside an MP4 does not carry its channel count in the header.
-    if (audioCodec === 'aac') expect(read.audioChannels).toBe(probe.details.audioChannels);
-    expect(read.audioSampleRate).toBe(probe.details.audioSampleRate);
-    expect(read.largest).toBeLessThanOrEqual(256 * 1024);
-  });
-
-  it('gives a rotated video the size it is shown at', async () => {
-    const { width, height } = await header('turned.mp4');
-    expect([width, height]).toEqual([360, 640]);
-  });
-
-  it('recognises PCM audio and fragmented recordings', async () => {
-    expect(await header('pcm.mov')).toMatchObject({ audioCodec: 'pcm' });
-    expect(await header('frag.mp4')).toMatchObject({ fragmented: true });
-  });
-
-  it.each([
-    ['still.png', 'image/png'],
-    ['still.webp', 'image/webp'],
-    ['still.jpg', 'image/jpeg'],
-    ['still.gif', 'image/gif'],
-  ])('reads the size of %s', async (name, mimeType) => {
-    expect(readImageHeader(await readFile(at(name)))).toMatchObject({
-      mimeType,
-      width: 321,
-      height: 123,
-      orientation: 1,
-    });
-  });
-
-  it('does not take a renamed file for a picture or a video', async () => {
-    const pdf = Buffer.from('%PDF-1.4\n1 0 obj\n<<>>\nendobj\nmore than twelve bytes');
-    expect(readImageHeader(pdf)).toBeNull();
-    expect(await readVideoHeader(async (from, length) => pdf.subarray(from, from + length), pdf.length)).toBeNull();
   });
 });

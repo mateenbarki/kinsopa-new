@@ -29,14 +29,9 @@ Create a PostgreSQL 16 database (a Northflank add-on works) and keep its connect
    **No writable data volume is needed**: the API never creates `/data`. Media lives in R2;
    `MEDIA_TMP_DIR` (default `/tmp/kinsopa-media`) is scratch space only and
    is emptied after each use.
-   **The API never converts media**; the user's browser does. The production image
-   (`api/Dockerfile`, runtime stage) contains `ffprobe`, which checks uploads, and no `ffmpeg`.
-   Alpine ships both in one package, so the build deletes `ffmpeg` in the same layer and fails if
-   it is still there or if `ffprobe` does not run, also as the `kinsopa` user. The API resolves
-   `ffprobe` to an absolute path (falling back to `/usr/bin`, `/usr/local/bin`, `/bin`, … when
-   `PATH` does not resolve it), logs `media tools ready` with its path and version at startup, and
-   reports the same under `mediaTools` on `GET /healthz`. `path: null` means it is not in the
-   image; `available: false` with a path means it will not run, and `error` names why.
+   **The API needs neither FFmpeg nor ffprobe.** It reads uploads itself and never converts media;
+   the user's browser does. The production image (`api/Dockerfile`, runtime stage) contains neither,
+   and its build fails if one of them gets in.
    Browser uploads use `PUT /v1/media/part` on the API origin, so CORS allows `PUT` with
    `content-type` and `authorization` from the origins in `WEB_ORIGIN`. Wildcards in `WEB_ORIGIN`
    are ignored. An `AccessDenied` from R2 is still an R2 authorization problem and is not changed
@@ -76,42 +71,25 @@ of published posts stay in R2. To switch it on:
 The privacy and data-deletion pages say that files no post needs become eligible for automatic
 deletion. That is only carried out once this is on.
 
-### Verifying the media tools in the deployed image
+### Verifying the deployed image
 
-A missing `ffprobe` never stops the API from booting: the service answers `/healthz`, and only the
-first upload fails, with `ffprobe is not installed`. Two different things have to be checked, and
-they are not interchangeable.
-
-**The locally built image** — proves the Dockerfile and the application agree:
+**The locally built image**: the script fails if it finds a media tool or an FFmpeg library, and lets
+the built API read a few pictures and videos. CI runs the same in `.github/workflows/api-image.yml`.
+It says nothing about what Northflank is running.
 
 ```sh
 docker build -f api/Dockerfile -t kinsopa-api:local .
 sh api/scripts/verify-image-media-tools.sh kinsopa-api:local
 ```
 
-The script runs `ffprobe` and the API's own startup check inside the image as the image's user —
-including once with a `PATH` that does not contain `/usr/bin` — and fails if it finds anything
-that converts media. CI runs the same two commands in
-`.github/workflows/api-image.yml`. This says nothing about what Northflank is running.
+**The deployed container**, which is the only evidence that production works:
 
-**The deployed container** — the only evidence that production works:
-
-1. `GET https://api.kinsopa.com/healthz` must show `mediaTools.ffprobe` as
-   `{"available": true, "version": "…", "path": "/usr/bin/ffprobe", "error": null}`, and
-   `runtime.execPath` / `runtime.path` as the Node binary and `PATH` that container actually got.
-2. The container's start log must contain `media tools ready` with its path and version. The
-   error line, if any, names the missing binary, the `PATH` the process was given and
-   `process.execPath`.
-3. `build.revision` on `/healthz` identifies the image. `unknown` means the service is running an
-   image built without `--build-arg BUILD_REVISION=…`; a revision older than the commit you
-   released means the deploy did not pick up the new image — rebuild and redeploy the API
-   service on Northflank with Dockerfile `api/Dockerfile` and context `/`.
-4. An upload that then fails with `ffprobe is not installed` while `/healthz` reports it available
-   is a different fault: the code path resolved a path the process cannot execute. The upload log
-   then has `media.ffprobe_unavailable` with the command that was spawned (`command`, and whether
-   it was `resolved` to an absolute path), the `code` and `syscall` of the failure, `execPath` and
-   the `PATH`. A bare `command` means the lookup found nothing; an absolute one means the file is
-   there but `execFile` could not start it.
+1. `GET https://api.kinsopa.com/healthz`: `build.revision` identifies the image. `unknown` means it
+   was built without `--build-arg BUILD_REVISION=…`; a revision older than the commit you released
+   means the deploy did not pick up the new image, so rebuild and redeploy the API service on
+   Northflank with Dockerfile `api/Dockerfile` and context `/`. A `mediaTools` field means the same: only images
+   from before ffprobe was removed have it.
+2. Upload one picture and one video through the app.
 
 ## Billing (Polar)
 

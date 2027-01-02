@@ -2,7 +2,7 @@
  * The scratch directory an upload is probed in.
  *
  * A container can start with an empty temp filesystem, so every test here begins
- * with a MEDIA_TMP_DIR that does not exist. ffprobe and the database are real;
+ * with a MEDIA_TMP_DIR that does not exist. The file check and the database are real;
  * only R2 is replaced, by the in-memory store.
  */
 import { randomUUID } from 'node:crypto';

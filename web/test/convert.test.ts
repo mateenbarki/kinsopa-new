@@ -169,7 +169,17 @@ describe('the worker', () => {
     return posted.at(-1)!;
   };
 
-  it('loads Mediabunny for a video that needs it', async () => {
+  it('says what is in a video, with Mediabunny', async () => {
+    handler({ data: { task: 'video', file: phoneVideo() } });
+    await vi.waitFor(() => expect(posted.length).toBeGreaterThan(0));
+    expect(posted[0]).toMatchObject({
+      type: 'video',
+      facts: { mimeType: 'video/quicktime', videoCodec: 'h264', audioCodec: 'aac', width: 96, height: 160 },
+    });
+    expect(loaded.library).toBe(false);
+  });
+
+  it('loads the conversion for a video that needs it', async () => {
     const file = screenRecording();
     expect(await ask(file, await inspectFile(file, 'video'))).toMatchObject({ type: 'done' });
     expect(loaded.library).toBe(true);

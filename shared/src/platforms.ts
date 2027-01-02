@@ -53,7 +53,7 @@ export interface MediaRule {
  * listed: a field that is missing here is never a reason to convert a file.
  */
 export interface StreamRule {
-  /** ffprobe's codec names. */
+  /** Names as in `VideoHeader`. */
   videoCodecs: string[];
   audioCodecs?: string[];
   maxAudioChannels?: number;
