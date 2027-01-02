@@ -32,16 +32,22 @@ try {
   process.exit(1);
 }
 
+// Publish jobs, provider polling and the media sweep run in this process, so a
+// scheduled post goes out with no browser open and no second service to deploy.
+// Before the optional queue, which no publish job depends on.
+if (env.WORKER_ENABLED) {
+  startWorker(app.log);
+} else {
+  app.log.warn(
+    'publish.worker_disabled: WORKER_ENABLED=0, so this process publishes nothing. Posts stay on ' +
+      '"Waiting" unless another instance runs the worker.',
+  );
+}
+
 // The queue runs in this process at launch; phase 3 can split it into its own
 // service by starting the same worker module with QUEUE_ENABLED=1 and no HTTP.
 if (env.QUEUE_ENABLED) {
   await startQueue(app.log);
-}
-
-// Publish jobs, provider polling and the media sweep run in this process, so a
-// scheduled post goes out with no browser open and no second service to deploy.
-if (env.WORKER_ENABLED) {
-  startWorker(app.log);
 }
 
 let shuttingDown = false;
@@ -58,7 +64,7 @@ async function shutdown(signal: string): Promise<void> {
   timer.unref();
 
   try {
-    await stopWorker();
+    await stopWorker(app.log);
     await stopQueue();
     await app.close();
     await closeDatabase();

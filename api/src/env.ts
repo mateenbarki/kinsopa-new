@@ -120,11 +120,12 @@ const envSchema = z.object({
 
   /**
    * Starts the in-process worker: publish jobs, provider polling and the media
-   * cleanup sweep. Runs beside the API, so one service is enough.
+   * cleanup sweep. Runs beside the API, so one service is enough. On unless it is
+   * switched off: without a worker every post is accepted and then waits forever.
    */
-  WORKER_ENABLED: z
-    .enum(['0', '1'])
-    .default('0')
+  WORKER_ENABLED: optionalString
+    .transform((value) => value ?? '1')
+    .pipe(z.enum(['0', '1']))
     .transform((value) => value === '1'),
   WORKER_INTERVAL_MS: z.coerce.number().int().min(500).max(60000).default(2000),
 

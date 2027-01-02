@@ -2,6 +2,7 @@ import type { FastifyPluginAsync } from 'fastify';
 import { pingDatabase } from '../db/client.js';
 import { authConfigured, env, webhookConfigured } from '../env.js';
 import { mediaStorageSnapshot } from '../media/storage.js';
+import { workerSnapshot } from '../publish/worker.js';
 
 export const healthRoutes: FastifyPluginAsync = async (app) => {
   app.get('/healthz', async (_request, reply) => {
@@ -15,6 +16,9 @@ export const healthRoutes: FastifyPluginAsync = async (app) => {
       // Which store holds media, and the operations this process has made on it
       // since it started. Never a credential and never a link.
       media: mediaStorageSnapshot(),
+      // Whether posts are being published here. Reported, not part of `status`: restarting
+      // the API would not help a worker that is switched off.
+      worker: workerSnapshot(),
       // The process that answers: which Node binary, which PATH, and where it is
       // running. No credential and no request data, so it is safe
       // to answer without authentication.

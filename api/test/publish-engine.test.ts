@@ -857,6 +857,10 @@ describe('interrupted work', () => {
       .update(publishJobs)
       .set({ status: 'running', updatedAt: new Date(Date.now() - 2 * 60 * 60_000) })
       .where(eq(publishJobs.postId, postId));
+    await db
+      .update(postVariants)
+      .set({ status: 'publishing' })
+      .where(and(eq(postVariants.postId, postId), eq(postVariants.isOriginal, false)));
     const fetchMock = vi.fn();
     vi.stubGlobal('fetch', fetchMock);
 

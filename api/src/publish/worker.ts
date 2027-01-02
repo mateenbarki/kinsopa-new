@@ -1,6 +1,16 @@
+import { randomBytes } from 'node:crypto';
+import { hostname } from 'node:os';
 import type { FastifyBaseLogger } from 'fastify';
 import { env } from '../env.js';
-import { pollProcessingJobs, reviewStalledJobs, runDueJobs, type JobLogger } from './engine.js';
+import { describeDatabaseError } from '../db/errors.js';
+import { redact } from '../media/r2-errors.js';
+import {
+  activeJobCount,
+  pollProcessingJobs,
+  reviewStalledJobs,
+  runDueJobs,
+  type JobLogger,
+} from './engine.js';
 import { inspectScheduledAssets } from '../services/media.js';
 import { cleanupAssets, cleanupReport } from './media-cleanup.js';
 import { sweepTempMedia } from './media-lifecycle.js';
@@ -13,43 +23,116 @@ import { sweepTempMedia } from './media-lifecycle.js';
  * runs beside them. That keeps the deploy a single service and still lets the
  * worker move to its own process later by starting this module alone.
  *
- * Three properties matter more than throughput:
+ * Four properties matter more than throughput:
  *
  * - **Ticks never overlap.** A slow provider call cannot make the next tick
  *   start a second copy of the same work.
  * - **The loop never dies.** Every error is logged and swallowed; a bad job or a
  *   provider outage must not stop the queue.
- * - **It stops cleanly.** `stopWorker` clears the interval and waits for the
- *   tick in flight, so a deploy cannot kill a half-finished attempt.
+ * - **Publishing waits for nothing else.** Media housekeeping runs beside the ticks, so
+ *   storage that does not answer cannot hold posts back.
+ * - **It stops cleanly.** `stopWorker` clears the interval, claims nothing more and waits
+ *   for the work in flight, so a deploy cannot kill a half-finished attempt.
  */
 
 const BATCH_SIZE = 5;
 /** Files are looked at every half hour, not every tick. */
 const CLEANUP_INTERVAL_MS = 30 * 60 * 1000;
+/** An idle worker says it is alive once a minute, not every two seconds. */
+const HEARTBEAT_MS = 60_000;
+
+/** Tells the log lines of two containers apart during a deploy. */
+const INSTANCE_ID = `${hostname()}-${process.pid}-${randomBytes(3).toString('hex')}`;
 
 let timer: ReturnType<typeof setInterval> | null = null;
 let inFlight: Promise<void> | null = null;
-let ticking = false;
+let housekeeping: Promise<void> | null = null;
+let stopping = false;
 let lastCleanupAt = 0;
+let lastHeartbeatAt = 0;
+let lastSuccessfulTick: string | null = null;
+let lastError: { at: string; step: string; error: string } | null = null;
 
-function toJobLogger(log: FastifyBaseLogger): JobLogger {
+/** The worker as `/healthz` shows it: states and times, never a message or an id. */
+export function workerSnapshot() {
   return {
-    info: (msg, extra) => log.info(extra ?? {}, msg),
-    warn: (msg, extra) => log.warn(extra ?? {}, msg),
-    error: (msg, extra) => log.error(extra ?? {}, msg),
+    enabled: env.WORKER_ENABLED,
+    started: timer !== null,
+    lastSuccessfulTick,
+    activeJobs: activeJobCount(),
+    lastError,
   };
 }
 
-async function tick(log: JobLogger): Promise<void> {
-  await runDueJobs(BATCH_SIZE, log);
-  await pollProcessingJobs(BATCH_SIZE, log);
+function toJobLogger(log: FastifyBaseLogger): JobLogger {
+  const line = (extra?: Record<string, unknown>) => ({ ...extra, workerId: INSTANCE_ID });
+  return {
+    info: (msg, extra) => log.info(line(extra), msg),
+    warn: (msg, extra) => log.warn(line(extra), msg),
+    error: (msg, extra) => log.error(line(extra), msg),
+  };
+}
 
-  if (Date.now() - lastCleanupAt >= CLEANUP_INTERVAL_MS) {
-    lastCleanupAt = Date.now();
-    await reviewStalledJobs(log);
-    await inspectScheduledAssets();
-    await sweepMedia(log);
+/** The kind of error and its code. `/healthz` is public, and a message can quote SQL or hosts. */
+function errorLabel(error: unknown): string {
+  let current: unknown = error;
+  for (let depth = 0; depth < 5 && current && typeof current === 'object'; depth += 1) {
+    const { code, cause } = current as { code?: unknown; cause?: unknown };
+    if (typeof code === 'string' && /^\w{1,40}$/.test(code)) return `Error ${code}`;
+    current = cause;
   }
+  return error instanceof Error ? error.name : 'unknown error';
+}
+
+/** Runs one part of the work. A failure is recorded and the other parts still run. */
+async function step<T>(name: string, log: JobLogger, work: () => Promise<T>): Promise<T | null> {
+  try {
+    return await work();
+  } catch (error) {
+    lastError = { at: new Date().toISOString(), step: name, error: errorLabel(error) };
+    log.error('publish.worker_error', {
+      step: name,
+      message: redact(error instanceof Error ? error.message : 'unknown error').slice(0, 300),
+      ...describeDatabaseError(error),
+      now: lastError.at,
+    });
+    return null;
+  }
+}
+
+async function tick(log: JobLogger): Promise<void> {
+  const startedAt = Date.now();
+  const published = await step('publish due jobs', log, () =>
+    runDueJobs(BATCH_SIZE, log, () => stopping),
+  );
+  const polled = await step('poll providers', log, () => pollProcessingJobs(BATCH_SIZE, log));
+
+  const now = Date.now();
+  const succeeded = published !== null && polled !== null;
+  if (succeeded) lastSuccessfulTick = new Date(now).toISOString();
+  if (published || polled || now - lastHeartbeatAt >= HEARTBEAT_MS) {
+    lastHeartbeatAt = now;
+    log.info('publish.worker_tick', {
+      succeeded,
+      jobsRun: published,
+      jobsPolled: polled,
+      elapsedMs: now - startedAt,
+      now: new Date(now).toISOString(),
+    });
+  }
+
+  if (!stopping && !housekeeping && now - lastCleanupAt >= CLEANUP_INTERVAL_MS) {
+    lastCleanupAt = now;
+    housekeeping = housekeep(log).finally(() => {
+      housekeeping = null;
+    });
+  }
+}
+
+async function housekeep(log: JobLogger): Promise<void> {
+  await step('review stalled jobs', log, () => reviewStalledJobs(log));
+  await step('inspect scheduled media', log, () => inspectScheduledAssets());
+  await step('sweep media', log, () => sweepMedia(log));
 }
 
 /**
@@ -74,51 +157,49 @@ async function sweepMedia(log: JobLogger): Promise<void> {
   }
 }
 
-async function runTick(log: JobLogger): Promise<void> {
-  if (ticking) return;
-  ticking = true;
-  try {
-    await tick(log);
-  } catch (error) {
-    log.error('worker tick failed', {
-      message: error instanceof Error ? error.message : 'unknown error',
-    });
-  } finally {
-    ticking = false;
-  }
+/** Starts a tick unless one is still running; that one stays what `stopWorker` waits for. */
+function runTick(log: JobLogger): void {
+  if (inFlight) return;
+  inFlight = tick(log).finally(() => {
+    inFlight = null;
+  });
 }
 
 /** Starts the loop. Calling it twice is a no-op. */
 export function startWorker(log: FastifyBaseLogger): void {
   if (timer) return;
   const jobLog = toJobLogger(log);
+  stopping = false;
   lastCleanupAt = 0;
+  lastHeartbeatAt = 0;
 
-  timer = setInterval(() => {
-    inFlight = runTick(jobLog);
-  }, env.WORKER_INTERVAL_MS);
+  timer = setInterval(() => runTick(jobLog), env.WORKER_INTERVAL_MS);
   // The HTTP listener keeps the process alive; the interval must not.
   timer.unref?.();
 
-  log.info({ intervalMs: env.WORKER_INTERVAL_MS }, 'publishing worker started');
+  jobLog.info('publish.worker_started', {
+    intervalMs: env.WORKER_INTERVAL_MS,
+    now: new Date().toISOString(),
+  });
 
   // Drain whatever is already due instead of waiting for the first interval.
-  inFlight = runTick(jobLog);
+  runTick(jobLog);
 }
 
-/** Stops the loop and waits for the tick in flight, so nothing is cut in half. */
-export async function stopWorker(): Promise<void> {
-  if (timer) {
-    clearInterval(timer);
-    timer = null;
-  }
-  const pending = inFlight;
-  inFlight = null;
-  if (pending) {
-    try {
-      await pending;
-    } catch {
-      // The tick logs its own failures; stopping must not throw.
-    }
+/** Stops the loop and waits for the work in flight, so nothing is cut in half. */
+export async function stopWorker(log?: FastifyBaseLogger): Promise<void> {
+  if (!timer) return;
+  clearInterval(timer);
+  timer = null;
+  stopping = true;
+  const startedAt = Date.now();
+  // In this order: a tick that is ending may still start the housekeeping.
+  await inFlight;
+  await housekeeping;
+  if (log) {
+    toJobLogger(log).info('publish.worker_stopped', {
+      elapsedMs: Date.now() - startedAt,
+      now: new Date().toISOString(),
+    });
   }
 }

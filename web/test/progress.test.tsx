@@ -220,6 +220,39 @@ describe('leaving and coming back', () => {
     expect(closing()).toBe(false);
   });
 
+  it('follows the destination from waiting to published, then stops asking', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      let reads = 0;
+      const answer = globalThis.fetch;
+      vi.stubGlobal('fetch', (url: string) => {
+        if (url.endsWith('/posts/post-1')) reads += 1;
+        return answer(url);
+      });
+      current = post([variant('facebook')]);
+      remember('post-1');
+      render(wrap(<PublishProvider>{null}</PublishProvider>));
+      const card = await screen.findByText('Publishing your post');
+      act(() => card.closest('button')!.click());
+      const steps = [
+        [variant('facebook'), 'Waiting'],
+        [variant('facebook', { status: 'publishing' }), 'Publishing'],
+        [variant('facebook', { status: 'processing' }), 'Processing at Facebook'],
+        [variant('facebook', { status: 'published' }), 'Published'],
+      ] as const;
+      for (const [destination, label] of steps) {
+        current = post([destination]);
+        await act(() => vi.advanceTimersByTimeAsync(4100));
+        expect(screen.getByText(label)).toBeTruthy();
+      }
+      const settled = reads;
+      await act(() => vi.advanceTimersByTimeAsync(20_000));
+      expect(reads).toBe(settled);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('finds a post that is going out even when this browser knows nothing', async () => {
     active = [current];
     render(wrap(<PublishProvider>{null}</PublishProvider>));
