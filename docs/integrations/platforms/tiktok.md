@@ -141,6 +141,8 @@ to the user's TikTok inbox for them to finish in the app. Use it only if you wan
 ```
 POST https://open.tiktokapis.com/v2/post/publish/content/init/
 {
+  "media_type": "PHOTO",
+  "post_mode": "DIRECT_POST",
   "post_info": { "title": "…", "description": "…", "privacy_level": "…",
                  "auto_add_music": true },
   "source_info": { "source": "PULL_FROM_URL",
@@ -148,6 +150,11 @@ POST https://open.tiktokapis.com/v2/post/publish/content/init/
                    "photo_images": ["https://api.kinsopa.com/v1/media/relay/<workspace>/<asset>?exp=…&sig=…"] }
 }
 ```
+
+`media_type` and `post_mode` are both required, and only on this endpoint: without either TikTok
+answers `Invalid media_type or post_mode`. `DIRECT_POST` publishes and needs the `video.publish`
+scope; `MEDIA_UPLOAD` leaves a draft in the user's inbox and needs `video.upload`. Kinsopa only
+posts directly.
 
 TikTok downloads the photos itself. Its rules
 ([Media Transfer Guide](https://developers.tiktok.com/doc/content-posting-api-media-transfer-guide)):

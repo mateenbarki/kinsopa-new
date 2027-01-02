@@ -6,6 +6,7 @@
  * Provider calls are stubbed; everything else (routes, database, crypto) is real.
  */
 import { createHash, randomUUID } from 'node:crypto';
+import { PLATFORM_CAPABILITIES } from '@kinsopa/shared';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { and, eq, inArray } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
@@ -237,6 +238,33 @@ describe('oauth connect', () => {
     expect(url.searchParams.get('state')).toBeTruthy();
   });
 
+  it('never asks Facebook for the withdrawn publish_actions permission', async () => {
+    const response = await startConnect('owner', 'facebook');
+    expect(response.json().authorizeUrl).not.toContain('publish_actions');
+    // The permissions the login configuration must carry, also sent when a token is re-issued.
+    expect(PLATFORM_CAPABILITIES.facebook.scopes).toEqual([
+      'pages_show_list',
+      'pages_read_engagement',
+      'pages_manage_posts',
+    ]);
+  });
+
+  it('connects nothing when a person shares no Page, and says a Page is needed', async () => {
+    stubFacebookPages({ pages: [] });
+    const started = await startConnect('owner', 'facebook');
+    const state = new URL(started.json().authorizeUrl).searchParams.get('state')!;
+    const callback = await app.inject({
+      method: 'GET',
+      url: `/v1/oauth/facebook/callback?code=auth-code&state=${state}`,
+    });
+    expect(callback.headers.location).toBe(
+      'https://app.kinsopa.test/app/connections?connect=failed&platform=facebook&reason=no_accounts',
+    );
+    expect(PLATFORM_CAPABILITIES.facebook.accountRequirement).toContain(
+      'Personal profiles are not supported',
+    );
+  });
+
   it('refuses Facebook when its login configuration is missing', async () => {
     const saved = process.env.FACEBOOK_LOGIN_CONFIG_ID;
     delete process.env.FACEBOOK_LOGIN_CONFIG_ID;
@@ -285,8 +313,8 @@ describe('oauth connect', () => {
     // The configuration issues a non-expiring token unless it is told otherwise.
     expect(accounts[0]!.tokenExpiresAt).toBeNull();
 
-    // Pages come from the business-scoped edge, and no Page access token is
-    // asked for: the SUAT is the credential that acts on the Page.
+    // Pages come from the business-scoped edge, and no Page access token is asked
+    // for here: the adapter reads it from the Page when it publishes.
     expect(provider.calls.some((call) => call.url.includes('/me/accounts'))).toBe(false);
     const pagesCall = provider.calls.find((call) => call.url.includes('/me/assigned_pages'));
     expect(pagesCall).toBeDefined();

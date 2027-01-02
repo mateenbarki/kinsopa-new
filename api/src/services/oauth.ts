@@ -55,7 +55,7 @@ const INSTAGRAM_GRAPH_URL = 'https://graph.facebook.com/v27.0';
 /** Marks a token bundle that belongs to Unified Login, not to a Page. */
 const INSTAGRAM_LOGIN_TYPE = 'instagram-unified';
 /** Marks a token bundle that is a Facebook Pages SUAT, not an Instagram one. */
-const FACEBOOK_LOGIN_TYPE = 'facebook-unified';
+export const FACEBOOK_LOGIN_TYPE = 'facebook-unified';
 
 /**
  * TikTok Login Kit. Its own authorize host, its own token endpoint and its own
@@ -237,8 +237,8 @@ interface TokenResponse {
 
 /**
  * A Page assigned to the business integration system user. `access_token` is
- * deliberately absent: Meta documents `tasks` and `permitted_tasks` on this edge
- * and no Page token, and the SUAT is the credential that acts on the Page.
+ * deliberately absent: the SUAT is what is stored, and the Facebook adapter
+ * trades it for the Page's own token each time it publishes.
  */
 interface AssignedPage {
   id: string;

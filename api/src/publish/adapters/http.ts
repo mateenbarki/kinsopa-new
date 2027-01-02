@@ -26,6 +26,8 @@ export interface ProviderError {
   subcode: string | null;
   /** Already scrubbed; safe to show a user. */
   message: string;
+  /** Meta's `fbtrace_id` or TikTok's `log_id`: what their support asks for. */
+  traceId: string | null;
 }
 
 export interface ProviderResult {
@@ -123,6 +125,7 @@ function parseErrorBody(
       code: code === undefined || code === null ? 'provider_error' : String(code),
       subcode: subcode === undefined || subcode === null ? null : String(subcode),
       message: scrub(message) || 'The platform rejected this request.',
+      traceId: asString(fields.fbtrace_id) ?? asString(fields.log_id),
     };
   }
 
@@ -132,6 +135,7 @@ function parseErrorBody(
       code: `http_${status}`,
       subcode: null,
       message: 'The platform rejected this request.',
+      traceId: null,
     };
   }
 
@@ -200,6 +204,7 @@ export async function providerRequest(input: ProviderRequestInput): Promise<Prov
         code: 'network_error',
         subcode: null,
         message: 'The platform did not respond. Check the connection and try again.',
+        traceId: null,
       },
       unknown: true,
     };

@@ -1,3 +1,4 @@
+import { FACEBOOK_LOGIN_TYPE } from '../../services/oauth.js';
 import {
   asRecord,
   asString,
@@ -21,10 +22,11 @@ import {
 /**
  * Facebook Pages.
  *
- * The stored credential is a Business Integration System User access token: it
- * acts on the Pages the client assigned to it, so it is sent exactly as stored
- * and the Page being posted to comes from the account (`extra.pageId`, which is
- * the Page id captured at connect time).
+ * The stored credential is a Business Integration System User access token. It can
+ * read the Pages the client assigned to it, but only the Page itself may write to the
+ * Page: sent to `/photos` or `/videos`, it is answered with "(#200) … publish_actions
+ * are not available", a permission that no longer exists. So every publish first reads
+ * the Page's own token (`asPage`) and uses that one. It is never stored.
  *
  * Every path here publishes the stored file as it is — the aspect ratio, length and
  * format were decided before this code ran, so nothing is trimmed, cropped or
@@ -50,6 +52,10 @@ const REEL_RATIO = 9 / 16;
 const REEL_RATIO_TOLERANCE = 0.06;
 
 const MISSING_MEDIA_MESSAGE = 'This post needs a file before it can go to Facebook.';
+const PERSONAL_PROFILE_MESSAGE =
+  'This is a personal profile. Facebook only lets apps post to a Facebook Page: connect a Page instead.';
+const NO_PAGE_TOKEN_MESSAGE =
+  'Facebook did not let Kinsopa post as this Page. Reconnect Facebook, choose this Page and allow Kinsopa to create content on it.';
 const UNCONFIRMED_MESSAGE =
   'Facebook did not confirm the publish. Kinsopa will check before trying again.';
 
@@ -59,7 +65,16 @@ function pageIdFor(ctx: PublishContext): string {
   return ctx.account.externalId;
 }
 
-function graph(
+/** Names the call Facebook refused: several make up one post, and the post keeps only the error. */
+function logRefusal(ctx: PublishContext, path: string, result: ProviderResult): ProviderResult {
+  if (!result.ok) {
+    const { code, subcode, traceId } = result.error ?? {};
+    ctx.log.warn('publish.facebook_refused', { path, status: result.status, code, subcode, traceId });
+  }
+  return result;
+}
+
+async function graph(
   ctx: PublishContext,
   path: string,
   options: {
@@ -69,7 +84,7 @@ function graph(
     base?: string;
   } = {},
 ): Promise<ProviderResult> {
-  return graphRequest({
+  const result = await graphRequest({
     url: `${options.base ?? GRAPH_URL}${path}`,
     method: options.method ?? 'POST',
     token: ctx.token,
@@ -79,6 +94,32 @@ function graph(
     ...(options.form ? { form: options.form } : {}),
     ...(options.query ? { query: { ...options.query, access_token: ctx.token } } : {}),
   });
+  return logRefusal(ctx, path, result);
+}
+
+/**
+ * The same context, holding the Page's own token instead of the stored one. Accounts
+ * from the retired user-token flow already store a Page token.
+ */
+async function asPage(
+  ctx: PublishContext,
+  pageId: string,
+): Promise<PublishContext | AdapterResult> {
+  if (ctx.bundle.extra?.loginType !== FACEBOOK_LOGIN_TYPE) return ctx;
+
+  const result = await graph(ctx, `/${pageId}`, {
+    method: 'GET',
+    query: { fields: 'access_token' },
+  });
+  if (!result.ok) {
+    if (result.error?.message.includes('node type (User)')) {
+      return failure('personal_profile_unsupported', PERSONAL_PROFILE_MESSAGE, false);
+    }
+    return fromProviderError(result, 'Facebook could not open this Page.');
+  }
+  const token = asString(result.data?.access_token);
+  if (!token) return failure('page_token_unavailable', NO_PAGE_TOKEN_MESSAGE, false);
+  return { ...ctx, token };
 }
 
 function fromProviderError(result: ProviderResult, fallback: string): AdapterResult {
@@ -219,7 +260,7 @@ async function publishImages(ctx: PublishContext, pageId: string): Promise<Adapt
   if (images.length === 1) {
     const single = images[0]!;
     const result = await graph(ctx, `/${pageId}/photos`, {
-      form: { url: single.url, message: ctx.caption, published: 'true' },
+      form: { url: single.url, caption: ctx.caption, published: 'true' },
     });
     const body = dataObject(result.data);
     const id = asString(body.id);
@@ -333,6 +374,7 @@ async function publishVideo(
     body: form,
     timeoutMs: 10 * 60_000,
   });
+  logRefusal(ctx, `/${pageId}/videos`, result);
   const videoId = asString(dataObject(result.data).id);
   if (result.unknown) {
     // Nothing came back and no id is known: the post may or may not exist.
@@ -420,11 +462,14 @@ async function publishStory(ctx: PublishContext, pageId: string): Promise<Adapte
   return { state: 'published', containerId: videoId, providerRef: videoId, remoteUrl: null };
 }
 
-async function publish(ctx: PublishContext): Promise<AdapterResult> {
-  const pageId = pageIdFor(ctx);
+async function publish(stored: PublishContext): Promise<AdapterResult> {
+  const pageId = pageIdFor(stored);
   if (!pageId) {
     return failure('missing_page_id', 'This Facebook Page is missing its id. Reconnect it.', false);
   }
+
+  const ctx = await asPage(stored, pageId);
+  if ('state' in ctx) return ctx;
 
   if (ctx.postType === 'story') return publishStory(ctx, pageId);
 
@@ -439,7 +484,18 @@ async function publish(ctx: PublishContext): Promise<AdapterResult> {
   return publishImages(ctx, pageId);
 }
 
-async function checkStatus(ctx: PublishContext, containerId: string): Promise<AdapterResult> {
+async function checkStatus(stored: PublishContext, containerId: string): Promise<AdapterResult> {
+  const ctx = await asPage(stored, pageIdFor(stored));
+  if ('state' in ctx) {
+    // This says nothing about the video, which may be live: failing it invites a second post.
+    return {
+      state: 'processing',
+      containerId,
+      errorCode: 'outcome_unknown',
+      errorMessage: 'Kinsopa could not reach Facebook to confirm this post yet.',
+    };
+  }
+
   const result = await graph(ctx, `/${containerId}`, {
     method: 'GET',
     query: { fields: 'status,permalink_url' },

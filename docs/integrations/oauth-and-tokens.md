@@ -62,8 +62,8 @@ Both Meta platforms store a **Business Integration System User access token** (S
 their own Facebook Login for Business configuration — Facebook's asks for a Facebook Page
 asset, Instagram's for an Instagram account. Neither expires unless its configuration sets an
 expiry, so `expiresAt` is usually null and the account row mirrors it in `token_expires_at`.
-A Facebook row carries the SUAT itself, not a Page access token: Meta returns no Page token on
-the business-scoped `/me/assigned_pages` edge.
+A Facebook row carries the SUAT itself, not a Page access token. The adapter trades it for the
+Page's own token each time it publishes, because Meta asks for a Page token to post to a Page.
 
 Rules:
 

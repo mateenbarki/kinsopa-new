@@ -61,6 +61,7 @@ async function freePort(): Promise<number> {
 const FAKE_PROVIDER = `data:text/javascript,${encodeURIComponent(`
   let posts = 0;
   globalThis.fetch = async (url) => {
+    if (String(url).includes('fields=access_token')) return Response.json({ access_token: 'page-token' });
     console.log('fake-provider ' + new URL(String(url)).pathname);
     posts += 1;
     return new Response(JSON.stringify({ id: 'page_' + posts }), {
