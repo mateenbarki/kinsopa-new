@@ -1,4 +1,4 @@
-import { useMemo } from 'react';
+import { useEffect, useMemo, useRef } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { ArrowLeft } from 'lucide-react';
 import type { PlatformKey, PostDTO } from '@kinsopa/shared';
@@ -13,12 +13,13 @@ import { EmptyState, ErrorState, LoadingBlock } from '../../components/ui/Feedba
 import { useToast } from '../../components/ui/Toast';
 import { errorMessage } from '../../lib/errors';
 import { getPostType, postTypeOf } from '../../lib/postTypes';
+import { forgetLocalDraft, saveLocalDraft } from '../../lib/media/localDrafts';
+import { usePublishing } from '../../lib/publishing/PublishProvider';
 import {
-  useApi,
   useConnections,
+  useMediaLimits,
   usePost,
   usePosts,
-  usePublishPost,
   useSavePost,
 } from '../../lib/queries';
 import { useWorkspaceState } from '../../lib/workspace';
@@ -94,20 +95,28 @@ function PostEditor({
   const { workspaceId, workspace } = useWorkspaceState();
   const type = getPostType(typeKey);
   const connections = useConnections(workspaceId);
-  const request = useApi();
   const save = useSavePost(workspaceId, draftId ?? null);
-  const publish = usePublishPost(workspaceId);
+  const limits = useMediaLimits(workspaceId);
+  const publishing = usePublishing();
   const recent = usePosts(workspaceId, { status: 'all' });
   const toast = useToast();
   const navigate = useNavigate();
 
   const composer = useComposer({
-    workspaceId,
     postType: type.key,
     accounts: connections.data?.accounts ?? [],
     draft: draft ?? null,
-    request: request as never,
+    uploadLimitBytes: limits.data?.maxUploadBytes ?? null,
   });
+
+  // The run outlives this page; it must not navigate a user who has moved on.
+  const open = useRef(true);
+  useEffect(() => {
+    open.current = true;
+    return () => {
+      open.current = false;
+    };
+  }, []);
 
   const pastCaptions = useMemo(
     () =>
@@ -120,33 +129,45 @@ function PostEditor({
   const onError = (error: unknown, fallback: string) => toast.error(errorMessage(error, fallback));
 
   const saveDraft = async () => {
+    if (composer.media.some((item) => item.status === 'reading')) {
+      toast.error('Your files are still being read. Try again in a moment.');
+      return;
+    }
+    const { payload, files } = composer.draftInput();
     try {
-      await save.mutateAsync(composer.payload());
-      toast.success(draftId ? 'Draft updated.' : 'Draft saved.');
+      const { post } = await save.mutateAsync(payload);
+      const kept = await saveLocalDraft(post.id, files);
+      if (!kept) {
+        toast.error(
+          'Your draft is saved, but this browser could not keep its files. Add them again when you open it.',
+        );
+      } else {
+        toast.success(
+          files.some((item) => item.type === 'local')
+            ? 'Draft saved. Its files stay on this device.'
+            : draftId
+              ? 'Draft updated.'
+              : 'Draft saved.',
+        );
+      }
       navigate('/app/posts?tab=draft');
     } catch (error) {
       onError(error, 'Your draft couldn’t be saved.');
     }
   };
 
-  const publishNow = async () => {
-    const payload = composer.payload();
-    try {
-      let postId = draftId ?? null;
-      if (!postId) {
-        const created = await save.mutateAsync(payload);
-        postId = created.post.id;
-      }
-      await publish.mutateAsync({ postId, payload });
-      toast.success(
-        composer.schedule.enabled
-          ? 'Scheduled. It will publish even if you close the browser.'
-          : 'Sent to your accounts.',
-      );
-      navigate(`/app/posts?tab=${composer.schedule.enabled ? 'scheduled' : 'all'}`);
-    } catch (error) {
-      onError(error, 'That post could not be sent.');
-    }
+  /** From here the files are checked, converted where needed, and only then uploaded. */
+  const publishNow = () => {
+    if (!workspaceId) return;
+    const { scheduled, ...input } = composer.publishInput();
+    const started = publishing.start(
+      { ...input, scheduled, workspaceId, postId: draftId ?? null },
+      (postId) => {
+        void forgetLocalDraft(postId);
+        if (open.current) navigate(`/app/posts${scheduled ? '?tab=scheduled' : ''}`);
+      },
+    );
+    if (!started) toast.error('Another post is still being prepared. Wait for it to finish.');
   };
 
   return (
@@ -198,7 +219,6 @@ function PostEditor({
             composer={composer}
             postType={type.key}
             brandName={workspace?.name ?? 'Your brand'}
-            publishing={publish.isPending}
             saving={save.isPending}
             onPublish={publishNow}
             onSaveDraft={saveDraft}

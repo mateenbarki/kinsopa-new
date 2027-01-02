@@ -11,7 +11,7 @@
  */
 
 import { execFile } from 'node:child_process';
-import { mkdir, open, rm, stat } from 'node:fs/promises';
+import { mkdir, open, rm, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { promisify } from 'node:util';
@@ -60,14 +60,29 @@ async function run(
   // `heif-convert` is optional and is only ever called by name.
   const command = tool === 'heif-convert' ? tool : await mediaToolCommand(tool);
   try {
-    await execFileAsync(command, args, { timeout, maxBuffer: 16 * 1024 * 1024 });
+    const running = execFileAsync(command, args, { timeout, maxBuffer: 16 * 1024 * 1024 });
+    // If the container runs out of memory, the kernel should stop this conversion and
+    // not the API. Only Linux has the file, and nothing depends on it being there.
+    writeFile(`/proc/${running.child.pid}/oom_score_adj`, '1000').catch(() => undefined);
+    await running;
   } catch (error) {
-    const failure = error as NodeJS.ErrnoException & { killed?: boolean; stderr?: string };
+    const failure = error as NodeJS.ErrnoException & {
+      killed?: boolean;
+      signal?: string;
+      stderr?: string;
+    };
     if (failure.code === 'ENOENT') {
       throw unavailable(`This server cannot process media files: ${tool} is not installed.`);
     }
     if (failure.killed) {
       throw new ApiError(422, 'media_processing_timeout', 'That file took too long to process.');
+    }
+    if (failure.signal === 'SIGKILL') {
+      throw new ApiError(
+        422,
+        'conversion_unavailable',
+        'This file needs more memory than this server has. Export it at a lower resolution and post it again.',
+      );
     }
     const tail = (failure.stderr ?? '')
       .split('\n')
@@ -283,6 +298,9 @@ export async function renderVideo(input: {
       '-nostdin',
       '-loglevel',
       'error',
+      // The decoder too: by default it keeps a few frames for every core of the host.
+      '-threads',
+      '2',
       '-i',
       input.sourcePath,
       '-map',

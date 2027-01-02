@@ -397,3 +397,24 @@ export async function queueAssetObjects(
 
   return [...copies.filter((row) => row.key !== asset.storageKey), ...original];
 }
+
+/**
+ * Queues the deletion of every file of these workspaces, before their rows are
+ * deleted with them. Once the rows are gone, nothing else knows the files exist.
+ */
+export async function queueWorkspaceObjects(
+  tx: Transaction,
+  workspaceIds: string[],
+): Promise<void> {
+  if (workspaceIds.length === 0) return;
+  const now = new Date();
+  await tx
+    .update(mediaObjects)
+    .set({ state: 'deleting', attempts: 0, nextAttemptAt: now, updatedAt: now })
+    .where(and(inArray(mediaObjects.workspaceId, workspaceIds), ne(mediaObjects.state, 'deleted')));
+  const assets = await tx
+    .select()
+    .from(mediaAssets)
+    .where(inArray(mediaAssets.workspaceId, workspaceIds));
+  for (const asset of assets) await queueAssetObjects(tx, asset);
+}

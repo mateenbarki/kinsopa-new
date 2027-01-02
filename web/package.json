@@ -8,6 +8,7 @@
     "build": "tsc -p tsconfig.json --noEmit && vite build && node scripts/prerender-meta.mjs",
     "preview": "vite preview --port 3000 --host 0.0.0.0",
     "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run",
     "lint": "echo \"no lint configured\" && exit 0",
     "deploy": "pnpm build && wrangler deploy"
   },

@@ -21,6 +21,7 @@ const { encodePartToken } = await import('../src/media/sign.js');
 const { originalObjectKey, setMediaStore } = await import('../src/media/storage.js');
 const { sweepTempMedia } = await import('../src/publish/media-lifecycle.js');
 const { enqueuePublish, saveTargets } = await import('../src/publish/engine.js');
+const { deleteWorkspace } = await import('../src/services/workspaces.js');
 const { createPost, deletePost, duplicatePost, listPosts, updatePost } = await import(
   '../src/services/posts.js'
 );
@@ -218,6 +219,26 @@ describe('what keeps an uploaded file', () => {
     await deletePost(workspaceId, first.id);
     expect(await exists(own.assetId)).toBe(false);
     expect(await exists(shared.assetId)).toBe(true);
+  });
+});
+
+describe('deleting a workspace', () => {
+  it('does not leave its files in the bucket', async () => {
+    const own = workspaceId;
+    const [other] = await db
+      .insert(workspaces)
+      .values({ name: 'Short-lived', slug: `short-${id}`, ownerUserId: userId })
+      .returning({ id: workspaces.id });
+    try {
+      workspaceId = other!.id;
+      const photo = await uploaded();
+      await deleteWorkspace(other!.id);
+      expect(await exists(photo.assetId)).toBe(false);
+      await sweepTempMedia();
+      expect(store.objects.has(photo.key)).toBe(false);
+    } finally {
+      workspaceId = own;
+    }
   });
 });
 

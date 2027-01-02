@@ -286,6 +286,22 @@ describe('one post, several destinations', () => {
     }
   });
 
+  it('uploads a phone video once when only its index has to move', () => {
+    const phone = video({ mimeType: 'video/quicktime', indexFirst: false });
+    for (const order of [['facebook', 'instagram'], ['instagram', 'facebook']] as const) {
+      const result = publish([phone], 'video', ...order);
+      expect(result.outputs).toHaveLength(1);
+      expect(result.outputs[0]!.profile).toMatchObject({ operation: 'index', video: 'copy' });
+      expect(result.outputs[0]!.destinations).toHaveLength(2);
+    }
+  });
+
+  it('keeps the original for a platform that takes it when another needs an encode', () => {
+    const result = publish([video({ width: 2160, height: 3840 })], 'video', 'facebook', 'instagram');
+    expect(result.assignments['facebook-1']).toEqual(['0:original']);
+    expect(result.outputs).toHaveLength(2);
+  });
+
   it('never gives a platform a smaller picture to save a file', () => {
     const result = publish([image({ mimeType: 'image/webp' })], 'image', 'tiktok', 'instagram');
     expect(result.outputs.map((output) => output.profile?.width).sort()).toEqual([1350, 4000]);

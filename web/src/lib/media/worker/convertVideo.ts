@@ -32,6 +32,15 @@ import { moveIndexFirst } from './moveIndex';
 const MAX_MEMORY_BYTES = 150 * 1024 * 1024;
 const WRITE_CHUNK_BYTES = 4 * 1024 * 1024;
 
+/** Only workers have this method, and the page's type library leaves it out. */
+interface WorkerFileHandle extends FileSystemFileHandle {
+  createSyncAccessHandle(): Promise<{
+    write: (data: Uint8Array<ArrayBuffer>, options: { at: number }) => number;
+    flush: () => void;
+    close: () => void;
+  }>;
+}
+
 interface Destination {
   target: StreamTarget | BufferTarget;
   result: () => Promise<Blob>;
@@ -42,7 +51,7 @@ async function temporaryFile(name: string): Promise<Destination | null> {
     const root = await navigator.storage.getDirectory();
     const directory = await root.getDirectoryHandle(TEMP_DIRECTORY, { create: true });
     const handle = await directory.getFileHandle(name, { create: true });
-    const access = await handle.createSyncAccessHandle();
+    const access = await (handle as WorkerFileHandle).createSyncAccessHandle();
     const writable = new WritableStream<StreamTargetChunk>({
       write: ({ data, position }) => {
         access.write(data, { at: position });

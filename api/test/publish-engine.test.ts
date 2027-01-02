@@ -931,6 +931,30 @@ describe('what the adapters receive', () => {
   });
 });
 
+describe('asking Facebook about a video', () => {
+  it('sends a request that fetch accepts', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string, init: RequestInit) => {
+        // The real constructor refuses what the network would never see.
+        const request = new Request(url, init);
+        expect(new URL(request.url).searchParams.get('access_token')).toBe('token');
+        return jsonResponse({ status: { video_status: 'ready' }, permalink_url: 'https://fb.test/1' });
+      }),
+    );
+    const context = {
+      account: { id: 'a', platform: 'facebook', externalId: 'page-1', displayName: 'Page' },
+      token: 'token',
+      bundle: { accessToken: 'token', expiresAt: null },
+      log: { info: () => undefined, warn: () => undefined },
+    } as unknown as PublishContext;
+    expect(await adapterFor('facebook')!.checkStatus!(context, 'video-1')).toMatchObject({
+      state: 'published',
+      remoteUrl: 'https://fb.test/1',
+    });
+  });
+});
+
 describe('an Instagram container that takes longer than one attempt', () => {
   const context = (lastErrorCode: string | null) =>
     ({

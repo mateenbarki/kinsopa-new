@@ -7,8 +7,10 @@ import {
 } from '@tanstack/react-query';
 import type {
   InvitationDTO,
+  LocalMediaNote,
   MeDTO,
   MediaAssetDTO,
+  MediaLimitsDTO,
   MemberDTO,
   PlanDTO,
   PlatformStatusDTO,
@@ -86,7 +88,7 @@ export function useWorkspace(workspaceId: string | null) {
 }
 
 export interface PostsFilters {
-  status: 'all' | 'draft' | 'scheduled' | 'published' | 'failed';
+  status: 'all' | 'draft' | 'scheduled' | 'published' | 'failed' | 'active';
   platform?: string;
   q?: string;
 }
@@ -99,7 +101,7 @@ export interface PostsFilters {
  */
 const PUBLISH_POLL_MS = 4000;
 
-function postInFlight(post: PostDTO): boolean {
+export function postInFlight(post: PostDTO): boolean {
   return post.variants.some(
     (variant) =>
       variant.status === 'queued' ||
@@ -438,11 +440,13 @@ export interface PublishPostPayload {
   targets: PublishTargetPayload[];
   scheduledAt?: string | null;
   timeZone?: string;
+  /** A draft's files that stay on the device. */
+  localMedia?: LocalMediaNote[];
 }
 
 /**
- * Saves the whole composer state as a draft, including the files. Used by both
- * "Save to drafts" and as the first half of publishing a brand-new post.
+ * Saves the composer's state as a draft: everything except the files that are still
+ * on the device, which `localDrafts` keeps there.
  */
 export function useSavePost(workspaceId: string | null, postId: string | null) {
   const api = useApi();
@@ -461,23 +465,6 @@ export function useSavePost(workspaceId: string | null, postId: string | null) {
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ['posts', workspaceId] });
       void queryClient.invalidateQueries({ queryKey: ['post', workspaceId, postId] });
-    },
-  });
-}
-
-/** Validates, saves and queues one post for every target. */
-export function usePublishPost(workspaceId: string | null) {
-  const api = useApi();
-  const queryClient = useQueryClient();
-  return useMutation({
-    mutationFn: (input: { postId: string; payload: PublishPostPayload }) =>
-      api<{ post: PostDTO }>(`/v1/workspaces/${workspaceId}/posts/${input.postId}/publish`, {
-        method: 'POST',
-        body: input.payload,
-      }),
-    onSuccess: (_result, input) => {
-      void queryClient.invalidateQueries({ queryKey: ['posts', workspaceId] });
-      void queryClient.invalidateQueries({ queryKey: ['post', workspaceId, input.postId] });
     },
   });
 }
@@ -529,6 +516,21 @@ export function useSetTargetFit(workspaceId: string | null, postId: string | nul
       void queryClient.invalidateQueries({ queryKey: ['post', workspaceId, postId] });
     },
   });
+}
+
+/** What the server accepts. It only changes with a deploy. */
+export const mediaLimitsQuery = (
+  request: ReturnType<typeof useApi>,
+  workspaceId: string | null,
+) => ({
+  queryKey: ['media-limits', workspaceId],
+  queryFn: () => request<MediaLimitsDTO>(`/v1/workspaces/${workspaceId}/media/limits`),
+  staleTime: 60 * 60_000,
+});
+
+export function useMediaLimits(workspaceId: string | null) {
+  const api = useApi();
+  return useQuery({ ...mediaLimitsQuery(api, workspaceId), enabled: Boolean(workspaceId) });
 }
 
 /** Media already uploaded to this workspace, offered when reusing a file. */

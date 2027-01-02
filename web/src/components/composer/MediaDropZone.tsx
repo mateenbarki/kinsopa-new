@@ -5,9 +5,9 @@ import {
   ArrowRight,
   Crop,
   ImagePlus,
+  Loader2,
   RefreshCw,
   Trash2,
-  Upload,
   Video,
 } from 'lucide-react';
 import {
@@ -17,26 +17,31 @@ import {
   type PlatformKey,
   type PostTypeKey,
 } from '@kinsopa/shared';
+import { InfoNote } from '../ui/Feedback';
 import type { Composer, ComposerMediaItem } from './useComposer';
+
+const ratioOf = ({ facts }: ComposerMediaItem): number | null =>
+  facts.width && facts.height ? facts.width / facts.height : null;
 
 /** True when this file's ratio falls outside what the platform accepts. */
 function needsFit(platform: PlatformKey, postType: PostTypeKey, item: ComposerMediaItem): boolean {
   const rule = mediaRuleFor(platform, postType);
   const aspect = item.kind === 'video' ? rule.video?.aspect : rule.image?.aspect;
-  if (!aspect || !item.width || !item.height) return false;
-  const ratio = item.width / item.height;
+  const ratio = ratioOf(item);
+  if (!aspect || ratio === null) return false;
   return ratio < aspect.min - 0.005 || ratio > aspect.max + 0.005;
 }
 
 /**
- * The media step: click, drag and drop, or paste. Each file shows its own
- * progress and can be retried, replaced, reordered or removed, and a file whose
- * ratio does not fit is offered a crop or a pad instead of being cropped silently.
+ * The media step: click, drag and drop, or paste. Files stay on the device: they can
+ * be replaced, reordered or removed freely, and a file whose ratio does not fit is
+ * offered a crop or a pad instead of being cropped silently. What has to be converted
+ * when the post is sent is said here, before the user commits to it.
  */
 export function MediaDropZone({ composer, postType }: { composer: Composer; postType: PostTypeKey }) {
   const inputRef = useRef<HTMLInputElement>(null);
   const [dragging, setDragging] = useState(false);
-  const { media, limits, selectedAccounts, addFiles, removeMedia, replaceMedia, retryMedia, moveMedia, setFit } =
+  const { media, limits, selectedAccounts, addFiles, removeMedia, replaceMedia, moveMedia, setFit } =
     composer;
 
   const replaceInput = useRef<HTMLInputElement>(null);
@@ -109,10 +114,12 @@ export function MediaDropZone({ composer, postType }: { composer: Composer; post
           )}
         </span>
         <p className="text-[13px] font-semibold text-ink">
-          {media.length === 0 ? 'Click to upload or drag and drop' : 'Add more files'}
+          {media.length === 0 ? 'Click to choose files or drag and drop' : 'Add more files'}
         </p>
         <p className="text-[11.5px] text-muted">or paste from clipboard</p>
-        <p className="text-[11px] text-muted">{hint}</p>
+        <p className="text-[11px] text-muted">
+          {hint} Files stay on your device until you post.
+        </p>
         <input
           ref={inputRef}
           type="file"
@@ -125,6 +132,15 @@ export function MediaDropZone({ composer, postType }: { composer: Composer; post
           }}
         />
       </div>
+
+      {composer.missingFiles.length > 0 ? (
+        <InfoNote tone="warning">
+          {composer.missingFiles.map((file) => file.fileName).join(', ')}{' '}
+          {composer.missingFiles.length === 1 ? 'is' : 'are'} not on this device. Drafts keep their
+          files in the browser where they were saved. Add{' '}
+          {composer.missingFiles.length === 1 ? 'it' : 'them'} again to post from here.
+        </InfoNote>
+      ) : null}
 
       {media.length > 0 ? (
         <ul className="flex flex-wrap gap-2">
@@ -161,22 +177,17 @@ export function MediaDropZone({ composer, postType }: { composer: Composer; post
                     </div>
                   )}
 
-                  {item.status === 'uploading' ? (
-                    <div className="absolute inset-0 flex flex-col items-center justify-center gap-1 bg-ink/70 text-white">
-                      <span className="text-[11px] font-semibold">{item.progress}%</span>
-                      <span className="h-1 w-16 overflow-hidden rounded-full bg-white/30">
-                        <span
-                          className="block h-full bg-white transition-all"
-                          style={{ width: `${item.progress}%` }}
-                        />
-                      </span>
+                  {item.status === 'reading' ? (
+                    <div className="absolute inset-0 flex items-center justify-center bg-ink/40 text-white">
+                      <Loader2 className="size-4 animate-spin" aria-hidden="true" />
+                      <span className="sr-only">Reading {item.fileName}</span>
                     </div>
                   ) : null}
 
                   {item.status === 'failed' ? (
                     <div className="absolute inset-0 flex flex-col items-center justify-center gap-1 bg-[#7d1c19]/85 px-1 text-center text-white">
                       <AlertCircle className="size-4" aria-hidden="true" />
-                      <span className="text-[10px] leading-tight">{item.error ?? 'Upload failed'}</span>
+                      <span className="text-[10px] leading-tight">{item.error}</span>
                     </div>
                   ) : null}
 
@@ -216,16 +227,6 @@ export function MediaDropZone({ composer, postType }: { composer: Composer; post
                   >
                     <RefreshCw className="size-3" aria-hidden="true" />
                   </button>
-                  {item.status === 'failed' ? (
-                    <button
-                      type="button"
-                      onClick={() => retryMedia(item.id)}
-                      className="rounded p-1 text-rose hover:text-rose-hover"
-                      aria-label="Retry upload"
-                    >
-                      <Upload className="size-3" aria-hidden="true" />
-                    </button>
-                  ) : null}
                   <button
                     type="button"
                     onClick={() => moveMedia(item.id, 1)}
@@ -241,7 +242,7 @@ export function MediaDropZone({ composer, postType }: { composer: Composer; post
                   <div className="mt-1 rounded-row bg-[#fdf8ed] p-1.5 text-[10.5px] leading-tight text-[#6b5320]">
                     <p className="mb-1 flex items-center gap-1">
                       <Crop className="size-3 shrink-0" aria-hidden="true" />
-                      {item.width && item.height ? `${formatRatio(item.width / item.height)} ` : ''}
+                      {formatRatio(ratioOf(item)!)}{' '}
                       does not fit{' '}
                       {fitPlatforms.length === 1
                         ? PLATFORM_CAPABILITIES[fitPlatforms[0]!].shortLabel
@@ -265,6 +266,12 @@ export function MediaDropZone({ composer, postType }: { composer: Composer; post
                     </div>
                   </div>
                 ) : null}
+
+                {(composer.conversions.get(item.id) ?? []).map((note) => (
+                  <p key={note} className="mt-1 text-[10.5px] leading-tight text-muted">
+                    {note}
+                  </p>
+                ))}
               </li>
             );
           })}

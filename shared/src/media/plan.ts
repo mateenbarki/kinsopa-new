@@ -481,7 +481,9 @@ export interface PublishPlan {
  * Destinations that need the same conversion share one. A destination that needs
  * some conversion also takes another destination's output when that output already
  * satisfies it at the same picture size, so nobody gets a smaller picture just to
- * save a file.
+ * save a file. And when one destination needs the index moved, which changes nothing
+ * that can be seen or heard, everyone gets that file instead of a second upload of the
+ * same video.
  */
 export function planPublish(input: {
   media: MediaFacts[];
@@ -503,10 +505,14 @@ export function planPublish(input: {
     const satisfies = (candidate: MediaPlan, entry: (typeof plans)[number]): boolean => {
       const made = candidate.profile!;
       const wanted = entry.plan.profile;
-      if (!wanted) return false;
+      if (entry.plan.action === 'blocked') return false;
       if (candidate === entry.plan) return true;
-      if (made.width !== wanted.width || made.height !== wanted.height) return false;
-      if (made.mode !== wanted.mode) return false;
+      if (wanted) {
+        if (made.width !== wanted.width || made.height !== wanted.height) return false;
+        if (made.mode !== wanted.mode) return false;
+      } else if (made.kind !== 'video' || made.operation !== 'index') {
+        return false;
+      }
       const { platform } = entry.destination;
       return (
         planMedia({ facts: candidate.output, platform, postType, uploadLimitBytes }).action ===
@@ -541,11 +547,11 @@ export function planPublish(input: {
         destinations: [],
         reasons: [],
       };
-      if (profile && plan.profile) {
+      if (profile) {
         const maxBytes = Math.min(
           output.profile?.maxBytes ?? Infinity,
           profile.maxBytes,
-          plan.profile.maxBytes,
+          plan.profile?.maxBytes ?? Infinity,
         );
         output.profile = { ...profile, maxBytes };
       }

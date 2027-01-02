@@ -114,7 +114,7 @@ const envSchema = z.object({
    */
   SERVER_RENDER_MAX_MB: z.coerce.number().int().min(1).max(2048).default(250),
   SERVER_RENDER_MAX_SECONDS: z.coerce.number().int().min(1).max(7200).default(600),
-  SERVER_RENDER_MAX_EDGE: z.coerce.number().int().min(480).max(8192).default(2560),
+  SERVER_RENDER_MAX_EDGE: z.coerce.number().int().min(480).max(8192).default(1920),
 
   /**
    * Starts the in-process worker: publish jobs, provider polling and the media
