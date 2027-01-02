@@ -263,7 +263,7 @@ pnpm install
 export DATABASE_URL=postgres://user:password@localhost:5432/kinsopa
 pnpm db:migrate && pnpm db:seed
 pnpm dev                                   # web :3000, API :8787
-pnpm test                                  # needs DATABASE_URL, migrated
+pnpm test                                  # needs DATABASE_URL; creates and migrates <database>_test
 ```
 
 The API reads the process environment only; it does not load `.env` files.

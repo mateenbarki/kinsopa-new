@@ -2,7 +2,9 @@
 import { act, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { PostDTO, PostTypeKey } from '@kinsopa/shared';
+import { TIKTOK_DISCLOSURE_VERSION } from '@kinsopa/shared';
 import { MediaDropZone } from '../src/components/composer/MediaDropZone';
+import { TikTokOptions } from '../src/components/composer/TikTokOptions';
 import { useComposer } from '../src/components/composer/useComposer';
 import { InspectionWorker, account, phoneVideo, pngFile, post, variant } from './helpers';
 import { objectUrls } from './setup';
@@ -140,6 +142,127 @@ describe('saving a draft', () => {
       allowComment: true,
       allowDuet: false,
       consent: true,
+    });
+  });
+});
+
+/**
+ * TikTok's two commercial-content boxes. `brand_content_toggle` is a paid partnership
+ * with somebody else's business; `brand_organic_toggle` is the user promoting their own
+ * brand. The two were the other way round in the composer once, so each one is checked
+ * on its own.
+ */
+describe('the TikTok commercial-content boxes', () => {
+  const tiktokAccounts = [account('tiktok')];
+  const composeTikTok = () =>
+    renderHook(() =>
+      useComposer({ postType: 'image', accounts: tiktokAccounts, draft: null, uploadLimitBytes: null }),
+    );
+
+  /** The TikTok options one publish would send, as the API stores them. */
+  const sentOptions = (settings: Partial<Record<string, boolean>>) => {
+    const { result } = composeTikTok();
+    act(() => result.current.setTiktok({ ...result.current.tiktok, ...settings }));
+    const { payload } = result.current.draftInput();
+    const target = payload.targets[0] as unknown as {
+      options: { tiktok: Record<string, unknown> };
+    };
+    return target.options.tiktok;
+  };
+
+  it('sends both boxes off when neither is ticked', () => {
+    expect(sentOptions({})).toMatchObject({
+      brandContentToggle: false,
+      brandOrganicToggle: false,
+    });
+  });
+
+  it('sends both boxes on when both are ticked', () => {
+    expect(sentOptions({ brandContent: true, brandOrganic: true })).toMatchObject({
+      brandContentToggle: true,
+      brandOrganicToggle: true,
+    });
+  });
+
+  it('sends only the paid-partnership box when that one is ticked', () => {
+    expect(sentOptions({ brandContent: true })).toMatchObject({
+      brandContentToggle: true,
+      brandOrganicToggle: false,
+    });
+  });
+
+  it('sends only the own-brand box when that one is ticked', () => {
+    expect(sentOptions({ brandOrganic: true })).toMatchObject({
+      brandContentToggle: false,
+      brandOrganicToggle: true,
+    });
+  });
+
+  it('ticks the box the user actually clicked', () => {
+    function Options() {
+      const composer = useComposer({
+        postType: 'image',
+        accounts: tiktokAccounts,
+        draft: null,
+        uploadLimitBytes: null,
+      });
+      return (
+        <>
+          <TikTokOptions composer={composer} postType="image" />
+          <output data-testid="state">
+            {JSON.stringify({
+              brandContent: composer.tiktok.brandContent,
+              brandOrganic: composer.tiktok.brandOrganic,
+            })}
+          </output>
+        </>
+      );
+    }
+
+    render(<Options />);
+    fireEvent.click(screen.getByLabelText('This is a paid partnership'));
+    expect(JSON.parse(screen.getByTestId('state').textContent!)).toEqual({
+      brandContent: true,
+      brandOrganic: false,
+    });
+
+    fireEvent.click(screen.getByLabelText('Your brand is being promoted'));
+    expect(JSON.parse(screen.getByTestId('state').textContent!)).toEqual({
+      brandContent: true,
+      brandOrganic: true,
+    });
+  });
+
+  it('does not carry over a box saved with the old, swapped mapping', () => {
+    // Saved before the boxes were labelled correctly: the marker is missing.
+    const legacy = post([
+      variant('tiktok', { options: { tiktok: { privacyLevel: 'SELF_ONLY', brandContentToggle: true } } }),
+    ]);
+    const { result } = compose('image', legacy);
+    expect(result.current.tiktok).toMatchObject({
+      brandContent: false,
+      brandOrganic: false,
+      disclosureNeedsReview: true,
+    });
+  });
+
+  it('keeps the boxes of a post saved with the current mapping', () => {
+    const current = post([
+      variant('tiktok', {
+        options: {
+          tiktok: {
+            privacyLevel: 'SELF_ONLY',
+            brandOrganicToggle: true,
+            commercialDisclosureVersion: TIKTOK_DISCLOSURE_VERSION,
+          },
+        },
+      }),
+    ]);
+    const { result } = compose('image', current);
+    expect(result.current.tiktok).toMatchObject({
+      brandContent: false,
+      brandOrganic: true,
+      disclosureNeedsReview: false,
     });
   });
 });

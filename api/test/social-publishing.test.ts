@@ -130,6 +130,40 @@ describe('publishing to a Facebook Page', () => {
     });
   });
 
+  it('keeps two Pages of one user apart, each with its own Page token', async () => {
+    const writes: { path: string; token: string | null }[] = [];
+    const calls = provider((call) => {
+      if (isTokenLookup(call)) {
+        const page = call.url.pathname.split('/').pop()!;
+        return json({ access_token: `page-token-${page}`, id: page });
+      }
+      writes.push({ path: call.url.pathname, token: tokenOf(call) });
+      return json({ id: 'photo-1', post_id: '1001' });
+    });
+
+    const second = context([photo('1')]);
+    second.account = { ...second.account, id: 'b', externalId: 'page-2' };
+    second.token = 'system-user-token-2';
+    second.bundle = {
+      accessToken: 'system-user-token-2',
+      extra: { pageId: 'page-2', loginType: 'facebook-unified' },
+    };
+
+    expect((await facebookAdapter.publish(context([photo('1')]))).state).toBe('published');
+    expect((await facebookAdapter.publish(second)).state).toBe('published');
+
+    // Each Page is opened with its own account's stored token …
+    expect(calls.filter(isTokenLookup).map((call) => [call.url.pathname, tokenOf(call)])).toEqual([
+      ['/v23.0/page-1', 'system-user-token'],
+      ['/v23.0/page-2', 'system-user-token-2'],
+    ]);
+    // … and only ever written to with the token that Page returned.
+    expect(writes).toEqual([
+      { path: '/v23.0/page-1/photos', token: 'page-token-page-1' },
+      { path: '/v23.0/page-2/photos', token: 'page-token-page-2' },
+    ]);
+  });
+
   it.each([
     ['text', [], 'text', ['/page-1/feed']],
     ['several photos', [photo('1'), photo('2')], 'image', ['/page-1/photos', '/page-1/photos', '/page-1/feed']],
@@ -333,6 +367,17 @@ describe('publishing to TikTok', () => {
     });
     // The audiences come from the creator info read for this very post.
     expect(calls.map((call) => call.url.pathname)).toEqual(['/v2/post/publish/creator_info/query/']);
+  });
+
+  it('asks for the audience to be chosen again when TikTok will not take it', async () => {
+    tiktok(() => refused('privacy_level_option_mismatch', 'privacy level mismatch'));
+    const result = await tiktokAdapter.publish(context([photo('1')]));
+    expect(result).toMatchObject({
+      state: 'failed',
+      errorCode: 'privacy_level_option_mismatch',
+      retryable: false,
+    });
+    expect(result.errorMessage).toContain('audiences TikTok offers');
   });
 
   it.each([

@@ -225,8 +225,12 @@ describe('what keeps an uploaded file', () => {
 });
 
 describe('automatic cleanup', () => {
-  const inReport = async (assetId: string) =>
-    (await cleanupReport()).sample.find((file) => file.assetId === assetId)?.reason;
+  /**
+   * A report names the files it would remove, oldest first. One report answers for every
+   * file: asking again per file would re-run the same query — and its planning — five times.
+   */
+  const inReport = (report: { sample: { assetId: string; reason: string }[] }, assetId: string) =>
+    report.sample.find((file) => file.assetId === assetId)?.reason;
 
   it('is off unless it is switched on', async () => {
     const { execFileSync } = await import('node:child_process');
@@ -263,11 +267,11 @@ describe('automatic cleanup', () => {
 
     const report = await cleanupReport();
     expect(report.cleanupEnabled).toBe(false);
-    expect(await inReport(done.assetId)).toBe('finished');
-    expect(await inReport(unused.assetId)).toBe('unused');
-    expect(await inReport(abandoned)).toBe('unfinished');
-    expect(await inReport(waiting.assetId)).toBeUndefined();
-    expect(await inReport(fresh.assetId)).toBeUndefined();
+    expect(inReport(report, done.assetId)).toBe('finished');
+    expect(inReport(report, unused.assetId)).toBe('unused');
+    expect(inReport(report, abandoned)).toBe('unfinished');
+    expect(inReport(report, waiting.assetId)).toBeUndefined();
+    expect(inReport(report, fresh.assetId)).toBeUndefined();
     expect(report.removable.unused.bytes).toBeGreaterThanOrEqual(PNG.length);
 
     env.MEDIA_CLEANUP_ENABLED = true;

@@ -20,6 +20,10 @@ import { memoryMediaStore } from './helpers/memory-media-store.js';
 const { started } = vi.hoisted(() => {
   process.env.PATH = '';
   process.env.MEDIA_URL_SECRET = 'test-media-url-secret-test-media-url-secret';
+  // Signed links are built on this base, so their path is the API's own. Without it the
+  // base is API_PUBLIC_URL, which carries the proxy's prefix (`https://…/api`) in some
+  // deployments, and the path below would no longer be one this app serves.
+  process.env.MEDIA_PUBLIC_BASE = 'http://api.test';
   return { started: [] as string[] };
 });
 vi.mock('node:child_process', async (original) => {

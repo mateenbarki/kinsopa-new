@@ -95,6 +95,26 @@ The composer must then:
 
 That is why `tiktok` is the platform with the most `options` on the variant.
 
+### Commercial content disclosure
+
+`post_info` carries two independent booleans, and they are not interchangeable:
+
+| Field | Composer checkbox | Means |
+| --- | --- | --- |
+| `brand_organic_toggle` | "Your brand is being promoted" | the creator is promoting their own business |
+| `brand_content_toggle` | "This is a paid partnership" | the creator is paid by a third-party brand |
+
+Both default to off, and either, both or neither may be sent. Kinsopa stores them on the
+variant as `brandOrganicToggle` and `brandContentToggle` and passes them through unchanged on
+both the video init and the photo init call.
+
+The composer had the two boxes swapped before `TIKTOK_DISCLOSURE_VERSION = 2`
+(`shared/src/platforms.ts`), so a value saved then names the wrong disclosure. Options written
+since carry `commercialDisclosureVersion: 2`; a saved or scheduled post that holds a disclosure
+without that marker is refused with `commercial_disclosure_unconfirmed` rather than published
+with a disclosure nobody can vouch for, and the composer drops the old values and asks the user
+to tick the right box again.
+
 ## 5. Publishing a video — direct post
 
 ```
@@ -216,9 +236,21 @@ Photo publishing is not production-ready until step 7 has worked.
 | Who sees the post | only the creator | public |
 | What Kinsopa shows | a label: "TikTok posts stay private until TikTok approves Kinsopa" | nothing extra |
 
-Enforce this server-side: if the app is unaudited, force `privacy_level = SELF_ONLY` regardless
-of what the client sends, and say so in the UI.
+TikTok's Content Sharing Guidelines put **two** conditions on an unaudited app, and both have to
+hold at the moment of posting:
 
+1. the post is `SELF_ONLY` (private), and
+2. the TikTok **account itself** is set to private.
+
+TikTok answers either mistake with the same code, `unaudited_client_can_only_post_to_private_accounts`.
+Kinsopa tells them apart by what it sent: if the request carried `SELF_ONLY`, the account is the
+problem, and the post fails with `tiktok_account_not_private` saying so — not with a request to
+choose "Only me", which the user has already done. Nothing in the API can change the account's own
+visibility: the person has to do it in the TikTok app, then publish again.
+
+`privacy_level` must also be one of the values `creator_info` returned. A missing or unoffered value
+is refused before the init call (`privacy_not_allowed`), and TikTok's own
+`privacy_level_option_mismatch` is reported as "choose one of the audiences TikTok offers".
 ## 9. Kinsopa env
 
 ```
