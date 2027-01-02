@@ -64,6 +64,15 @@ function jsonResponse(body: unknown, status = 200): Response {
   });
 }
 
+/** Replaces `fetch`, answering the Page token lookup that comes before every Facebook call. */
+function stubFacebook(answer: (url: string, init: RequestInit) => Promise<Response>): void {
+  vi.stubGlobal('fetch', async (url: string, init: RequestInit) =>
+    url.includes('fields=access_token')
+      ? jsonResponse({ access_token: 'page-access-token' })
+      : answer(url, init),
+  );
+}
+
 /** Creates a draft post with its Original variant, the way the composer would. */
 async function createDraftPost(body: string): Promise<string> {
   const [post] = await db
@@ -239,7 +248,7 @@ describe('running jobs', () => {
       if (href.includes('/feed')) return jsonResponse({ id: `page-${run}_999` });
       return jsonResponse({ error: { message: 'unexpected call', code: 100 } }, 400);
     });
-    vi.stubGlobal('fetch', fetchMock);
+    stubFacebook(fetchMock);
 
     const processed = await runDueJobs(5, silentLogger);
     expect(processed).toBeGreaterThanOrEqual(1);
@@ -321,8 +330,7 @@ describe('running jobs', () => {
     await prepareAndQueue(failingPost, state.facebookAccountId, 'Rejected');
     await prepareAndQueue(healthyPost, state.facebookAccountId, 'Accepted');
 
-    vi.stubGlobal(
-      'fetch',
+    stubFacebook(
       vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
         const body = String(init?.body ?? '');
         if (body.includes('Rejected')) {
@@ -438,7 +446,7 @@ describe('running jobs', () => {
     const fetchMock = vi.fn(async () =>
       jsonResponse({ status: { video_status: 'ready' }, permalink_url: 'https://facebook.test/reel/42' }),
     );
-    vi.stubGlobal('fetch', fetchMock);
+    stubFacebook(fetchMock);
 
     const polled = await pollProcessingJobs(5, silentLogger);
     expect(polled).toBeGreaterThanOrEqual(1);
@@ -477,8 +485,7 @@ describe('running jobs', () => {
       .set({ status: 'running', nextRunAt: new Date(Date.now() - 1000) })
       .where(eq(publishJobs.postId, postId));
 
-    vi.stubGlobal(
-      'fetch',
+    stubFacebook(
       vi.fn(async () => jsonResponse({ status: { video_status: 'processing' } })),
     );
 
@@ -716,7 +723,7 @@ describe('publishing media', () => {
     const photo = await uploadedPhoto();
     const postId = await queueImagePost([state.facebookAccountId], photo.assetId);
     const fetchMock = photoAccepted();
-    vi.stubGlobal('fetch', fetchMock);
+    stubFacebook(fetchMock);
     const conversions = store.puts.length;
 
     await runDueJobs(5, silentLogger);
@@ -739,7 +746,7 @@ describe('publishing media', () => {
     const photo = await uploadedPhoto();
     const postId = await queueImagePost([state.facebookAccountId, secondPageId], photo.assetId);
     const resume = await holdBack(postId, secondPageId);
-    vi.stubGlobal('fetch', photoAccepted());
+    stubFacebook(photoAccepted());
 
     await runDueJobs(5, silentLogger);
     expect((await targetsOf(postId)).map((target) => target.status).sort()).toEqual([
@@ -757,8 +764,7 @@ describe('publishing media', () => {
     const photo = await uploadedPhoto();
     const postId = await queueImagePost([state.facebookAccountId, secondPageId], photo.assetId);
     let refuse = true;
-    vi.stubGlobal(
-      'fetch',
+    stubFacebook(
       vi.fn(async (url: string | URL | Request) =>
         refuse && String(url).includes(`/page-two-${run}/photos`)
           ? jsonResponse({ error: { message: 'Invalid parameter', code: 100 } }, 400)
@@ -788,7 +794,7 @@ describe('publishing media', () => {
     const later = new Date(Date.now() + 40 * 24 * 60 * 60_000);
     await queueImagePost([state.facebookAccountId], photo.assetId);
     const scheduled = await queueImagePost([state.facebookAccountId], photo.assetId, later);
-    vi.stubGlobal('fetch', photoAccepted());
+    stubFacebook(photoAccepted());
 
     await runDueJobs(5, silentLogger);
     expect((await targetsOf(scheduled))[0]!.status).toBe('queued');
@@ -819,7 +825,7 @@ describe('publishing media', () => {
     });
     await enqueuePublish({ workspaceId: state.workspaceId, postId });
     const fetchMock = photoAccepted();
-    vi.stubGlobal('fetch', fetchMock);
+    stubFacebook(fetchMock);
     await runDueJobs(5, silentLogger);
 
     const sent = fetchMock.mock.calls.map(([url, init]) => [
@@ -884,8 +890,7 @@ describe('interrupted work', () => {
       .update(publishJobs)
       .set({ status: 'running', nextRunAt: new Date(Date.now() - 1000) })
       .where(eq(publishJobs.postId, postId));
-    vi.stubGlobal(
-      'fetch',
+    stubFacebook(
       vi.fn(async () => jsonResponse({ status: { video_status: 'processing' } })),
     );
 

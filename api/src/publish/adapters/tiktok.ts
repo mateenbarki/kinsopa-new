@@ -344,6 +344,8 @@ async function publishPhotos(
     token: ctx.token,
     json: {
       media_type: 'PHOTO',
+      // This endpoint also makes drafts, so TikTok refuses a request that does not say which.
+      post_mode: 'DIRECT_POST',
       post_info: {
         title: ctx.caption.slice(0, PHOTO_TITLE_LIMIT),
         description: ctx.caption.slice(0, PHOTO_DESCRIPTION_LIMIT),

@@ -121,10 +121,8 @@ GET https://graph.facebook.com/v27.0/me/assigned_pages
 assigned to this business scoped user"*. It returns each Page's `id`, `name`, `tasks` and
 `permitted_tasks`.
 
-**No Page access token is requested or expected.** That edge documents no `access_token`
-field, and the SUAT is the credential that acts on the Page — Meta's access-token reference
-says system user tokens perform actions on Pages without a person in the loop. Do not add
-`access_token` to the `fields` list: it is not part of this edge's contract.
+**This step stores no Page access token.** The edge documents no `access_token` field, so the
+SUAT is what is stored. It is not what publishes: see §6.
 
 `/me/accounts` is the **user**-token edge (user access token → Page access tokens). It is not
 used on this path and returns nothing useful for a SUAT.
@@ -139,7 +137,24 @@ to the business portfolio rather than to one Page. A Page whose `tasks` do not i
 
 ## 6. Publishing
 
-Base: `https://graph.facebook.com/v27.0`, token: the stored SUAT.
+Base: `https://graph.facebook.com/v23.0` (`graph-video.facebook.com` for `/videos`); Meta supports
+v23.0 until 8 October 2027.
+
+**Token: the Page's own, never the SUAT.** Meta's references for `/feed`, `/photos`, `/videos` and
+`/video_reels` all ask for a Page access token. With a user or
+system-user token, `/photos` answers `(#200) The
+permission(s) publish_actions are not available. It has been deprecated.` Nothing asks for that
+permission and it cannot be granted: the message means the wrong kind of token was sent. Before
+every publish and every status check the adapter therefore reads the token from the Page:
+
+```
+GET /{page-id}?fields=access_token      // with the stored SUAT
+→ { access_token, id }
+```
+
+It is used for that one attempt and never stored, so accounts connected earlier need no reconnect.
+No token in the answer fails the post with `page_token_unavailable`; an id that belongs to a person
+fails it with `personal_profile_unsupported`. Neither sends anything.
 
 **Text or link post**
 
@@ -284,7 +299,7 @@ Recorded when this flow was built, against Meta's documentation of 2026-11/2027-
 | Do the Page permissions work with a SUAT? | Yes — `pages_show_list`, `pages_read_engagement`, `pages_manage_posts` are all ✓ in the SUAT column | Facebook Login for Business, *Supported permissions* table |
 | Does a SUAT act on Pages directly? | Yes, by Meta's access-token reference: system user tokens "perform programmatic, automated actions on Ad objects or Pages" and endpoints check the identified user's access | *Access Tokens for Meta Technologies*, System User Access Tokens |
 | Does adding a second configuration invalidate tokens issued by the Instagram one? | No — tokens are issued per configuration at login, and Meta documents multiple configurations in one app as a supported, expected setup. The only token invalidation Meta documents is the **app-level** switch from Facebook Login to Facebook Login for Business (which this app already made), and permissions a configuration requests that Facebook Login for Business does not support | Facebook Login for Business: *Create a configuration*, *Potential breaking changes* |
-| Can a SUAT publish to `/{page-id}/feed`? | **Not settled by documentation.** The Pages API guide describes a Page access token; the access-token reference says system user tokens act on Pages. The code sends the SUAT and logs the Graph error fields if Meta disagrees | Pages API *Posts*, *Access Tokens* |
+| Can a SUAT publish to a Page? | **Do not rely on it.** A production post was refused with `(#200) … publish_actions`. The adapter now sends the Page's own token (§6) | Production error, January 2027; Page `photos`, `videos` and Reels references: "A Page access token requested by a person who can perform the CREATE_CONTENT task"; *Page* reference, field `access_token` |
 
 **Still to confirm with a live token** (nothing here can be settled from the sandbox — no
 Meta credentials exist in it):
@@ -293,8 +308,12 @@ Meta credentials exist in it):
    configuration in §2. An empty `data` means the client did not assign a Page to the system
    user during login, not that the endpoint is wrong — check the business portfolio's
    **System users → assigned assets**.
-2. `POST /{page-id}/feed` with the same SUAT. A `(#190)` "Page access token required" reply
-   is the signal to move publishing to the user-token flow.
+2. `GET /{page-id}?fields=access_token` with the same SUAT, then one photo with the token it
+   returns. Some developers report the `publish_actions` answer on `/photos` even with a Page
+   token ([thread](https://developers.facebook.com/community/threads/1003732435611170/)), without an
+   answer from Meta. If that happens here, the cause is on Meta's side: check that the app is Live,
+   that the three permissions have Advanced Access, and give Meta the
+   `traceId` of the `publish.facebook_refused` log line.
 3. Creating the second configuration and re-running an Instagram connect, to see the existing
    Instagram tokens still work. Nothing in Meta's docs says they would not, but a live check
    is one click.
