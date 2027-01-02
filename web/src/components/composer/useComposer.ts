@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   PLATFORM_CAPABILITIES,
   POST_TYPE_SHAPES,
+  TIKTOK_DISCLOSURE_VERSION,
   checkTarget,
   captionLimitFor,
   mediaRuleFor,
@@ -50,9 +51,16 @@ export interface TikTokSettings {
   allowComment: boolean;
   allowDuet: boolean;
   allowStitch: boolean;
+  /** A paid partnership: TikTok's `brand_content_toggle`. */
   brandContent: boolean;
+  /** The user's own brand is being promoted: TikTok's `brand_organic_toggle`. */
   brandOrganic: boolean;
   consent: boolean;
+  /**
+   * A saved post whose disclosure was stored with the old, swapped mapping. Its two
+   * boxes are shown unchecked, because nobody can tell which one the user meant.
+   */
+  disclosureNeedsReview: boolean;
 }
 
 export interface ScheduleDraft {
@@ -149,6 +157,7 @@ export const EMPTY_TIKTOK: TikTokSettings = {
   brandContent: false,
   brandOrganic: false,
   consent: false,
+  disclosureNeedsReview: false,
 };
 
 /**
@@ -269,14 +278,20 @@ export function useComposer(input: ComposerInput) {
     if (!stored) return EMPTY_TIKTOK;
     // Saved under TikTok's own names, which say what is switched off.
     const saved = stored as Partial<Record<string, unknown>>;
+    // Before version 2 the two commercial-content boxes were stored the other way
+    // round, so those values mean the opposite of what they say: they are dropped and
+    // the user is asked to tick them again rather than publish a wrong disclosure.
+    const current = saved.commercialDisclosureVersion === TIKTOK_DISCLOSURE_VERSION;
+    const wasTicked = saved.brandContentToggle === true || saved.brandOrganicToggle === true;
     return {
       privacyLevel: typeof saved.privacyLevel === 'string' ? saved.privacyLevel : null,
       allowComment: saved.disableComment === false,
       allowDuet: saved.disableDuet === false,
       allowStitch: saved.disableStitch === false,
-      brandContent: saved.brandContentToggle === true,
-      brandOrganic: saved.brandOrganicToggle === true,
+      brandContent: current && saved.brandContentToggle === true,
+      brandOrganic: current && saved.brandOrganicToggle === true,
       consent: saved.consent === true,
+      disclosureNeedsReview: !current && wasTicked,
     };
   });
 
@@ -532,8 +547,11 @@ export function useComposer(input: ComposerInput) {
               disableComment: !tiktok.allowComment,
               disableDuet: !tiktok.allowDuet,
               disableStitch: !tiktok.allowStitch,
+              // Named after TikTok's own fields: brand_content_toggle is a paid
+              // partnership, brand_organic_toggle is the user's own brand.
               brandContentToggle: tiktok.brandContent,
               brandOrganicToggle: tiktok.brandOrganic,
+              commercialDisclosureVersion: TIKTOK_DISCLOSURE_VERSION,
               consent: tiktok.consent,
             },
           }

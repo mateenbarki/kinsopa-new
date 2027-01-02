@@ -1,5 +1,5 @@
 import { open } from 'node:fs/promises';
-import { formatDuration } from '@kinsopa/shared';
+import { TIKTOK_DISCLOSURE_VERSION, formatDuration } from '@kinsopa/shared';
 import {
   asNumber,
   asString,
@@ -27,6 +27,12 @@ import {
  *   an unaudited app may only post to `SELF_ONLY`. The level the user chose is
  *   checked against what the creator's account actually offers, and a post that
  *   would silently become private is refused with that explanation instead.
+ *   TikTok puts a second condition on an unaudited app — the TikTok account itself
+ *   must be private when the post goes out — so its refusal is reported as that,
+ *   not as a wrong privacy level the user never chose.
+ * - **A disclosure is never inherited.** The two commercial-content toggles were
+ *   stored the other way round before `TIKTOK_DISCLOSURE_VERSION`, so a post saved
+ *   then is refused until its box is confirmed again.
  * - **The creator's own limits are read first.** `creator_info` carries the
  *   account's maximum video length and which privacy options exist, so a clip
  *   that is too long fails before a byte is uploaded.
@@ -53,8 +59,27 @@ const TARGET_CHUNK_BYTES = 10 * 1024 * 1024;
 
 const MISSING_MEDIA_MESSAGE = 'This post needs a video or photos before it can go to TikTok.';
 const PRIVACY_REQUIRED_MESSAGE = 'Choose who can see this TikTok post before publishing.';
+/**
+ * The post was not private. Only said when that is what was asked for: an unaudited app
+ * may post `SELF_ONLY` only.
+ */
 const UNAUDITED_MESSAGE =
   'TikTok only allows private posts (Only me) until TikTok approves Kinsopa. Choose "Only me" to publish, or wait for approval.';
+/**
+ * The post *was* private and TikTok still refused it. Its Content Sharing Guidelines
+ * put a second condition on an unaudited app: the TikTok account itself must be set to
+ * private at the moment of posting. Nothing in this API can change that.
+ */
+const ACCOUNT_NOT_PRIVATE_MESSAGE =
+  'TikTok refused this private post because the app has not been approved by TikTok yet, and an unapproved app may only post from a TikTok account that is set to private. In the TikTok app, set this account to private (Settings and privacy → Privacy → Private account), then publish again. Nothing was posted.';
+const PRIVACY_MISMATCH_MESSAGE =
+  'TikTok did not accept that audience for this account. Reopen the post, choose one of the audiences TikTok offers, and publish again.';
+/**
+ * The two commercial-content boxes were stored the other way round before this version,
+ * so a stored value cannot be trusted: publishing it would disclose the wrong thing.
+ */
+const DISCLOSURE_UNCONFIRMED_MESSAGE =
+  'TikTok needs to know whether this post is a paid partnership or promotes your own brand, and this post was saved before Kinsopa labelled those two boxes correctly. Open the post, tick the commercial-content box that applies (or leave both empty), and publish again. Nothing was posted.';
 const DOMAIN_MESSAGE =
   'TikTok will not fetch photos from Kinsopa until its domain is verified in the TikTok developer console. Nothing was posted.';
 const RELAY_NOT_PUBLIC_MESSAGE =
@@ -92,10 +117,21 @@ async function fetchCreatorInfo(ctx: PublishContext): Promise<CreatorInfo | Adap
   return creatorInfoFrom(result.data);
 }
 
-function fromProviderError(result: ProviderResult, fallback: string): AdapterResult {
+function fromProviderError(
+  result: ProviderResult,
+  fallback: string,
+  requestedPrivacy: string | null = null,
+): AdapterResult {
   const code = result.error?.code ?? 'provider_error';
   if (code === 'unaudited_client_can_only_post_to_private_accounts') {
-    return failure('unaudited_client_can_only_post_to_private_accounts', UNAUDITED_MESSAGE, false);
+    // TikTok answers this for two different reasons, and the user can only act on the
+    // right one: a public post, or a private post from a public TikTok account.
+    return requestedPrivacy === 'SELF_ONLY'
+      ? failure('tiktok_account_not_private', ACCOUNT_NOT_PRIVATE_MESSAGE, false)
+      : failure('unaudited_client_can_only_post_to_private_accounts', UNAUDITED_MESSAGE, false);
+  }
+  if (code === 'privacy_level_option_mismatch' || code === 'privacy_level_not_allowed') {
+    return failure(code, PRIVACY_MISMATCH_MESSAGE, false);
   }
   if (
     code === 'access_token_invalid' ||
@@ -142,6 +178,26 @@ function resolvePrivacy(ctx: PublishContext, creator: CreatorInfo): string | Ada
   }
 
   return requested;
+}
+
+/**
+ * TikTok's two commercial-content toggles, from the settings the composer stored.
+ * `brand_content_toggle` is a paid partnership with somebody else's business;
+ * `brand_organic_toggle` is the user promoting their own brand.
+ *
+ * A post saved with the old, swapped mapping is refused rather than published with the
+ * wrong disclosure: nothing in it says which of the two boxes the user ticked.
+ */
+function resolveDisclosure(
+  options: Record<string, unknown>,
+): { brandContent: boolean; brandOrganic: boolean } | AdapterResult {
+  const brandContent = options.brandContent === true;
+  const brandOrganic = options.brandOrganic === true;
+  if (!brandContent && !brandOrganic) return { brandContent, brandOrganic };
+  if (options.commercialDisclosureVersion === TIKTOK_DISCLOSURE_VERSION) {
+    return { brandContent, brandOrganic };
+  }
+  return failure('commercial_disclosure_unconfirmed', DISCLOSURE_UNCONFIRMED_MESSAGE, false);
 }
 
 function chunkPlan(sizeBytes: number): { chunkSize: number; totalChunks: number } {
@@ -271,6 +327,7 @@ async function publishVideo(
   ctx: PublishContext,
   creator: CreatorInfo,
   privacy: string,
+  disclosure: { brandContent: boolean; brandOrganic: boolean },
   media: PreparedMedia,
 ): Promise<AdapterResult> {
   if (
@@ -302,8 +359,8 @@ async function publishVideo(
         disable_duet: ctx.options.disableDuet === true,
         disable_stitch: ctx.options.disableStitch === true,
         ...(coverTimestamp === null ? {} : { video_cover_timestamp_ms: coverTimestamp }),
-        brand_content_toggle: ctx.options.brandContent === true,
-        brand_organic_toggle: ctx.options.brandOrganic === true,
+        brand_content_toggle: disclosure.brandContent,
+        brand_organic_toggle: disclosure.brandOrganic,
       },
       source_info: {
         source: 'FILE_UPLOAD',
@@ -318,7 +375,7 @@ async function publishVideo(
   const publishId = asString(initBody.publish_id);
   const uploadUrl = asString(initBody.upload_url);
   if (!init.ok || !publishId || !uploadUrl) {
-    return fromProviderError(init, 'TikTok could not start this upload.');
+    return fromProviderError(init, 'TikTok could not start this upload.', privacy);
   }
 
   const uploadFailure = await uploadVideo(ctx, uploadUrl, media);
@@ -331,6 +388,7 @@ async function publishPhotos(
   ctx: PublishContext,
   creator: CreatorInfo,
   privacy: string,
+  disclosure: { brandContent: boolean; brandOrganic: boolean },
 ): Promise<AdapterResult> {
   const photos = ctx.media.filter((item) => item.kind === 'image');
   if (photos.length === 0) return failure('missing_media', MISSING_MEDIA_MESSAGE, false);
@@ -353,8 +411,8 @@ async function publishPhotos(
         disable_comment: ctx.options.disableComment === true,
         // TikTok's photo reference marks both brand toggles required for a direct
         // post, exactly as the video path sends them.
-        brand_content_toggle: ctx.options.brandContent === true,
-        brand_organic_toggle: ctx.options.brandOrganic === true,
+        brand_content_toggle: disclosure.brandContent,
+        brand_organic_toggle: disclosure.brandOrganic,
         auto_add_music: true,
       },
       source_info: {
@@ -372,7 +430,7 @@ async function publishPhotos(
   const initBody = dataObject(init.data);
   const publishId = asString(initBody.publish_id);
   if (!init.ok || !publishId) {
-    return fromProviderError(init, 'TikTok could not start this photo post.');
+    return fromProviderError(init, 'TikTok could not start this photo post.', privacy);
   }
 
   return waitForPublish(ctx, publishId, creator.username);
@@ -389,9 +447,12 @@ async function publish(ctx: PublishContext): Promise<AdapterResult> {
   const privacy = resolvePrivacy(ctx, creator);
   if (typeof privacy !== 'string') return privacy;
 
+  const disclosure = resolveDisclosure(ctx.options);
+  if ('state' in disclosure) return disclosure;
+
   const video = ctx.media.find((item) => item.kind === 'video');
-  if (video) return publishVideo(ctx, creator, privacy, video);
-  return publishPhotos(ctx, creator, privacy);
+  if (video) return publishVideo(ctx, creator, privacy, disclosure, video);
+  return publishPhotos(ctx, creator, privacy, disclosure);
 }
 
 async function checkStatus(ctx: PublishContext, containerId: string): Promise<AdapterResult> {

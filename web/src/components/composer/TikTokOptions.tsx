@@ -42,8 +42,9 @@ export function TikTokOptions({
           <option value="SELF_ONLY">Only me</option>
         </select>
         <span className="block text-[11px] text-muted">
-          TikTok confirms the allowed options for this account when you post. An app that TikTok has
-          not reviewed can only post privately.
+          TikTok confirms the allowed options for this account when you post. Until TikTok has reviewed
+          Kinsopa, only “Only me” posts are accepted, and the TikTok account itself has to be set to
+          private in the TikTok app.
         </span>
       </label>
 
@@ -89,8 +90,8 @@ export function TikTokOptions({
         <label className="flex items-center gap-2 text-[12px] text-ink">
           <input
             type="checkbox"
-            checked={tiktok.brandContent}
-            onChange={(event) => update({ brandContent: event.target.checked })}
+            checked={tiktok.brandOrganic}
+            onChange={(event) => update({ brandOrganic: event.target.checked })}
             className="size-3.5 accent-[var(--color-rose)]"
           />
           Your brand is being promoted
@@ -98,12 +99,18 @@ export function TikTokOptions({
         <label className="flex items-center gap-2 text-[12px] text-ink">
           <input
             type="checkbox"
-            checked={tiktok.brandOrganic}
-            onChange={(event) => update({ brandOrganic: event.target.checked })}
+            checked={tiktok.brandContent}
+            onChange={(event) => update({ brandContent: event.target.checked })}
             className="size-3.5 accent-[var(--color-rose)]"
           />
           This is a paid partnership
         </label>
+        {tiktok.disclosureNeedsReview ? (
+          <p className="text-[11px] leading-snug text-muted">
+            This saved post was written before Kinsopa labelled these two boxes correctly, so it was
+            not carried over. Tick the one that applies, if any.
+          </p>
+        ) : null}
       </fieldset>
 
       <label className="flex items-start gap-2 rounded-row bg-canvas p-2 text-[11.5px] leading-snug text-ink">

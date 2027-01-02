@@ -216,9 +216,21 @@ Photo publishing is not production-ready until step 7 has worked.
 | Who sees the post | only the creator | public |
 | What Kinsopa shows | a label: "TikTok posts stay private until TikTok approves Kinsopa" | nothing extra |
 
-Enforce this server-side: if the app is unaudited, force `privacy_level = SELF_ONLY` regardless
-of what the client sends, and say so in the UI.
+TikTok's Content Sharing Guidelines put **two** conditions on an unaudited app, and both have to
+hold at the moment of posting:
 
+1. the post is `SELF_ONLY` (private), and
+2. the TikTok **account itself** is set to private.
+
+TikTok answers either mistake with the same code, `unaudited_client_can_only_post_to_private_accounts`.
+Kinsopa tells them apart by what it sent: if the request carried `SELF_ONLY`, the account is the
+problem, and the post fails with `tiktok_account_not_private` saying so — not with a request to
+choose "Only me", which the user has already done. Nothing in the API can change the account's own
+visibility: the person has to do it in the TikTok app, then publish again.
+
+`privacy_level` must also be one of the values `creator_info` returned. A missing or unoffered value
+is refused before the init call (`privacy_not_allowed`), and TikTok's own
+`privacy_level_option_mismatch` is reported as "choose one of the audiences TikTok offers".
 ## 9. Kinsopa env
 
 ```

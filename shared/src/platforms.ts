@@ -200,6 +200,15 @@ const FACEBOOK_STREAM: StreamRule = {
   audioCodecs: ['aac'],
 };
 
+/**
+ * Which mapping of TikTok's two commercial-content toggles a saved post was written
+ * with. The composer swapped the two checkboxes before version 2, so a stored
+ * `brandContentToggle` from then means "your brand is being promoted", not "paid
+ * partnership". A post without this marker in its options is never published with a
+ * disclosure: it has to be confirmed again first.
+ */
+export const TIKTOK_DISCLOSURE_VERSION = 2;
+
 /** TikTok's "Content Posting API Media Requirements". It names no audio codec. */
 const TIKTOK_STREAM: StreamRule = {
   videoCodecs: ['h264', 'hevc', 'vp8', 'vp9'],
