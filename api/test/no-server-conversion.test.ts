@@ -1,8 +1,10 @@
 /**
- * The API never converts media. It reads files with ffprobe and refuses what a platform
- * would not take; making something else of a file is the browser's job.
+ * The API never converts media and runs no other program to look at it. It reads a file's
+ * headers itself and refuses what a platform would not take; making something else of a
+ * file is the browser's job.
  *
- * Every process the API starts is recorded here while an incompatible file goes through an
+ * PATH is empty here, as in an image without FFmpeg and ffprobe, and every process the API
+ * starts is recorded while an incompatible file goes through an
  * upload, a publish, the queue and the periodic sweep.
  */
 import { randomUUID } from 'node:crypto';
@@ -12,9 +14,11 @@ import { promisify } from 'node:util';
 import type { FastifyBaseLogger, FastifyInstance } from 'fastify';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { eq } from 'drizzle-orm';
+import { mediaFixture } from './helpers/media-fixtures.js';
 import { memoryMediaStore } from './helpers/memory-media-store.js';
 
 const { started } = vi.hoisted(() => {
+  process.env.PATH = '';
   process.env.MEDIA_URL_SECRET = 'test-media-url-secret-test-media-url-secret';
   return { started: [] as string[] };
 });
@@ -102,13 +106,7 @@ async function queueOld(assetId: string, scheduledAt: Date | null = null): Promi
 }
 const variantOf = async (postId: string) =>
   (await db.select().from(postVariants).where(eq(postVariants.postId, postId))).find((row) => !row.isOriginal)!;
-/** Only ffprobe, its lookup and nothing else. */
-const expectOnlyReading = () => {
-  expect(started.length).toBeGreaterThan(0);
-  for (const command of started) {
-    expect(command).toMatch(/^(\S*\/ffprobe |\/bin\/sh -c command -v ffprobe$)/);
-  }
-};
+const expectNothingStarted = () => expect(started).toEqual([]);
 
 beforeAll(async () => {
   setMediaStore(store);
@@ -141,18 +139,23 @@ afterAll(async () => {
 });
 
 describe('the source of the API', () => {
-  it('starts no process except ffprobe and the lookup of it', async () => {
+  it('starts no process and names no media tool', async () => {
     const root = path.resolve(import.meta.dirname, '../src');
     const files = (await readdir(root, { recursive: true })).filter((name) => name.endsWith('.ts'));
     expect(files.length).toBeGreaterThan(40);
-    const starting: string[] = [];
     for (const name of files) {
       const source = await readFile(path.join(root, name), 'utf8');
       const code = source.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
-      if (code.includes('child_process')) starting.push(name);
-      expect(code, name).not.toMatch(/ffmpeg|heif-convert|libx264|mediabunny|sharp\b/i);
+      expect(code, name).not.toMatch(/child_process|ffmpeg|ffprobe|heif-convert|libx264|mediabunny|sharp\b/i);
     }
-    expect(starting.sort()).toEqual([path.join('media', 'probe.ts'), path.join('media', 'tools.ts')]);
+  });
+
+  it('starts and reports itself healthy without any of them', async () => {
+    const response = await call('GET', '/healthz');
+    expect(response.statusCode).toBe(200);
+    expect(response.json()).toMatchObject({ status: 'ok', runtime: { path: '' } });
+    expect(response.json()).not.toHaveProperty('mediaTools');
+    expectNothingStarted();
   });
 });
 
@@ -173,7 +176,7 @@ describe('a file the platform does not take', () => {
     const done = await call('POST', `${base}/${assetId}/complete`);
     expect(done.json().asset).toMatchObject({ status: 'ready', mimeType: 'image/png' });
     expect(store.objects.get(originalObjectKey(workspaceId, assetId))!.equals(PNG)).toBe(true);
-    expectOnlyReading();
+    expectNothingStarted();
   });
 
   it('is refused when it is published, whatever the browser says', async () => {
@@ -188,7 +191,7 @@ describe('a file the platform does not take', () => {
     expect(response.statusCode).toBe(422);
     expect(response.body).toContain('converted first');
     expect(await db.select().from(publishJobs).where(eq(publishJobs.postId, post.id))).toHaveLength(0);
-    expectOnlyReading();
+    expectNothingStarted();
   });
 
   it('stops a job that was queued before, without sending or converting anything', async () => {
@@ -200,7 +203,7 @@ describe('a file the platform does not take', () => {
     expect(await variantOf(postId)).toMatchObject({ status: 'failed', errorCode: 'preparation_required' });
     const [job] = await db.select().from(publishJobs).where(eq(publishJobs.postId, postId));
     expect(job).toMatchObject({ status: 'failed', attempts: 1, nextRunAt: null });
-    expectOnlyReading();
+    expectNothingStarted();
   });
 
   it('is only read again by the worker, which warns before the scheduled time', async () => {
@@ -218,7 +221,7 @@ describe('a file the platform does not take', () => {
     );
     await stopWorker();
     expect(store.puts).toHaveLength(0);
-    expectOnlyReading();
+    expectNothingStarted();
     const seen = await call('GET', `/v1/workspaces/${workspaceId}/posts/${postId}`);
     expect(seen.json().post.variants.find((v: { isOriginal: boolean }) => !v.isOriginal)).toMatchObject({
       status: 'queued', needsPreparation: true,
@@ -236,7 +239,7 @@ describe('preparing a stored file in the browser', () => {
     return assetId;
   };
 
-  it('hands out the file and what ffprobe found in it, to its own workspace only', async () => {
+  it('hands out the file and what the API read in it, to its own workspace only', async () => {
     const assetId = await storedPng();
     const source = (await call('GET', `/v1/workspaces/${workspaceId}/media/${assetId}/source`)).json();
     expect(source.facts).toMatchObject({ kind: 'image', mimeType: 'image/png', sizeBytes: PNG.length });
@@ -245,6 +248,18 @@ describe('preparing a stored file in the browser', () => {
     expect(file.rawPayload.equals(PNG)).toBe(true);
     const elsewhere = await call('GET', `/v1/workspaces/${randomUUID()}/media/${assetId}/source`);
     expect(elsewhere.statusCode).toBeGreaterThanOrEqual(403);
+  });
+
+  it('still prepares a file in a format that is no longer read, from what was recorded', async () => {
+    const assetId = await storedPng();
+    const bytes = await readFile(mediaFixture('stream.mpegts'));
+    store.objects.set(originalObjectKey(workspaceId, assetId), bytes);
+    await db
+      .update(mediaAssets)
+      .set({ kind: 'video', mime: 'video/mp2t', width: 320, height: 180, durationSec: 2, videoCodec: 'h264', sizeBytes: bytes.length })
+      .where(eq(mediaAssets.id, assetId));
+    const source = (await call('GET', `/v1/workspaces/${workspaceId}/media/${assetId}/source`)).json();
+    expect(source.facts).toMatchObject({ kind: 'video', mimeType: 'video/mp2t', width: 320, videoCodec: 'h264' });
   });
 
   it('puts the prepared file in place of the old one and keeps the schedule and the original', async () => {

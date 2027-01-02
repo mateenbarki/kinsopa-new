@@ -11,11 +11,7 @@
  * - handing a stored file to a platform — a compatible one as it is, one that would need
  *   a conversion not at all, and another workspace's is a 404.
  */
-import { execFile } from 'node:child_process';
-import { mkdtemp, readFile, rm, stat } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import path from 'node:path';
-import { promisify } from 'node:util';
+import { readFile, stat } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { DeleteObjectCommand, type S3Client } from '@aws-sdk/client-s3';
@@ -50,9 +46,9 @@ import {
   publishableAsset,
 } from '../src/services/media.js';
 import { encodePartToken, signPartToken } from '../src/media/sign.js';
+import { mediaFixture } from './helpers/media-fixtures.js';
 import { memoryMediaStore, type MemoryMediaStore } from './helpers/memory-media-store.js';
 
-const run = promisify(execFile);
 const id = randomUUID();
 const store: MemoryMediaStore = memoryMediaStore();
 
@@ -75,7 +71,6 @@ const state = {
   otherAssetId: '',
   /** A WebP: neither Facebook nor Instagram takes it as it is. */
   webpAssetId: '',
-  dir: '',
   imagePath: '',
   imageSize: 0,
 };
@@ -182,19 +177,7 @@ async function insertAsset(input: {
 }
 
 beforeAll(async () => {
-  state.dir = await mkdtemp(path.join(tmpdir(), 'kinsopa-r2-test-'));
-  state.imagePath = path.join(state.dir, 'photo.jpg');
-  await run('ffmpeg', [
-    '-y',
-    '-f',
-    'lavfi',
-    '-i',
-    'testsrc=size=1200x1500:rate=1',
-    '-frames:v',
-    '1',
-    path.join(state.dir, 'photo.png'),
-  ]);
-  await run('ffmpeg', ['-y', '-i', path.join(state.dir, 'photo.png'), state.imagePath]);
+  state.imagePath = mediaFixture('photo.jpg');
   state.imageSize = (await stat(state.imagePath)).size;
 
   const [user] = await db
@@ -262,15 +245,13 @@ beforeAll(async () => {
     height: 1500,
   });
 
-  const webp = path.join(state.dir, 'photo.webp');
-  await run('ffmpeg', ['-y', '-i', path.join(state.dir, 'photo.png'), webp]);
   state.webpAssetId = randomUUID();
   await insertAsset({
     workspaceId: state.workspaceId,
     assetId: state.webpAssetId,
     width: 1200,
     height: 1500,
-    file: webp,
+    file: mediaFixture('photo.webp'),
     mime: 'image/webp',
   });
 
@@ -281,7 +262,6 @@ afterAll(async () => {
   setMediaStore(null);
   await db.delete(workspaces).where(inArray(workspaces.id, [state.workspaceId, state.otherWorkspaceId]));
   await db.delete(users).where(eq(users.id, state.userId));
-  if (state.dir) await rm(state.dir, { recursive: true, force: true });
   await closeDatabase();
 });
 

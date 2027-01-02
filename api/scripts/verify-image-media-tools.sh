@@ -1,14 +1,11 @@
 #!/bin/sh
-# Checks that a built API image really can inspect media.
+# Checks that a built API image inspects uploads without FFmpeg and ffprobe.
 #
 #   docker build -f api/Dockerfile -t kinsopa-api:local .
 #   sh api/scripts/verify-image-media-tools.sh kinsopa-api:local
 #
-# Every check runs in the image itself, as the image's own user (`kinsopa`), not
-# on the host. It answers "does this Dockerfile produce an image that can run ffprobe,
-# does the application find it, and is there nothing in it that converts media?" — the local image. It
-# says nothing about what Northflank is running; see "Verifying the deployed
-# image" in DEPLOY.md for that.
+# Every check runs in the image itself, as its own user. It is about that image only; for
+# what is deployed see "Verifying the deployed image" in DEPLOY.md.
 set -eu
 
 image="${1:-}"
@@ -16,51 +13,37 @@ if [ -z "$image" ]; then
   echo "usage: $0 <image>" >&2
   exit 2
 fi
+fixtures="$(cd "$(dirname "$0")/../test/fixtures/media" && pwd)"
 
 fail() {
   echo "FAIL: $*" >&2
   exit 1
 }
 
-# Runs the API's own startup check inside the image and prints its result. Used
-# for both the normal PATH and a PATH without /usr/bin.
-DETECT='
-import("/app/api/dist/media/tools.js").then(async (tools) => {
-  const status = await tools.refreshMediaTools();
-  console.log(JSON.stringify(status));
-  const { available, path, version } = status.ffprobe;
-  process.exit(available && path && version ? 0 : 1);
-}).catch((error) => {
-  console.error(error);
-  process.exit(1);
-});
-'
-
-echo "== $image: ffprobe on PATH, with its version"
+echo "== $image: no media tools"
 docker run --rm --entrypoint sh "$image" -ec '
-  command -v ffprobe
-  ffprobe -version | head -n 1
-  test -x /usr/bin/ffprobe
-' || fail "ffprobe is missing, not on PATH or not executable at /usr/bin/ffprobe"
-
-# Kinsopa converts media on the user's device only. A converter in the image would be the
-# first step back.
-echo "== $image: nothing that converts media"
-docker run --rm --entrypoint sh "$image" -ec '
-  for tool in ffmpeg heif-convert magick convert vips gst-launch-1.0; do
+  for tool in ffmpeg ffprobe heif-convert magick convert vips gst-launch-1.0; do
     if command -v "$tool" || find / -xdev -type f -name "$tool" 2>/dev/null | grep .; then exit 1; fi
   done
-' || fail "the image contains a media converter"
+  if find / -xdev -name "libav*.so*" 2>/dev/null | grep .; then exit 1; fi
+' || fail "the image contains a media tool"
 
-echo "== $image: the API's own detection finds ffprobe"
-docker run --rm --entrypoint node "$image" -e "$DETECT" \
-  || fail "the API's media-tools check did not find ffprobe"
+echo "== $image: reads pictures and videos, and refuses what only looks like one"
+docker run --rm --volume "$fixtures:/media:ro" --entrypoint node "$image" --input-type=module -e '
+  import { writeFileSync } from "node:fs";
+  const { probeMedia } = await import("/app/api/dist/media/probe.js");
+  const expected = {
+    "photo.jpg": ["image/jpeg", 1200], "still.png": ["image/png", 321], "photo.webp": ["image/webp", 1200],
+    "fast.mp4": ["video/mp4", 320], "late.mov": ["video/quicktime", 320], "vp9.webm": ["video/webm", 320],
+  };
+  for (const [name, [mimeType, width]] of Object.entries(expected)) {
+    const found = await probeMedia(`/media/${name}`);
+    console.log(name, found.mimeType, `${found.width}x${found.height}`, found.videoCodec ?? "");
+    if (found.mimeType !== mimeType || found.width !== width) process.exit(1);
+  }
+  writeFileSync("/tmp/false.jpg", Buffer.from("\xff\xd8\xff<script>alert(1)</script>", "latin1"));
+  const refused = await probeMedia("/tmp/false.jpg").then(() => false, () => true);
+  process.exit(refused ? 0 : 1);
+' || fail "the image does not read media as it should"
 
-# The failure this guards against is a PATH that lost /usr/bin: the files are in
-# the image, the bare name does not resolve, and every upload fails. The lookup
-# in api/src/media/tools.ts must still find it.
-echo "== $image: the API still finds it when PATH lacks /usr/bin"
-docker run --rm --entrypoint node --env PATH=/usr/local/bin:/bin "$image" -e "$DETECT" \
-  || fail "the API could not find ffprobe when PATH does not contain /usr/bin"
-
-echo "OK: $image can inspect media with ffprobe and cannot convert it"
+echo "OK: $image inspects media by itself"

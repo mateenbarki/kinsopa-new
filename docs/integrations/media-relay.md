@@ -30,7 +30,7 @@ Cloudflare setup, bucket rules and environment variables: [r2-media-storage.md](
 | Which rule applies per post type | `mediaRuleFor()` in `shared/src/postRules.ts` |
 | Validation | `checkTarget()` in `shared/src/postRules.ts` — the composer and the API call the same function |
 | Upload routes | `api/src/routes/media.ts` — `POST /v1/workspaces/:workspaceId/media` (signed part session), `PUT /v1/media/part?assetId&part&exp&sig` (raw bytes, one part), `POST /v1/workspaces/:workspaceId/media/:mediaId/complete`, `GET /v1/workspaces/:workspaceId/media`, `DELETE …/:mediaId`, `GET …/media/limits`, `GET …/:mediaId/upload` (the missing parts of an interrupted upload), `GET …/:mediaId/source` (a stored file to convert in the browser), `GET /v1/media/:assetId` (the app's own links) and `GET /v1/media/relay/:workspaceId/:assetId` (photos for TikTok) |
-| Probe | `api/src/media/probe.ts` (ffprobe). Nothing converts |
+| Probe | `api/src/media/probe.ts` (the header readers in `shared/src/media/`). Starts no other program, converts nothing |
 | Publish-time preparation | `api/src/publish/media.ts` — asks the media service for the file this destination needs |
 | Preview links | `api/src/media/sign.ts` (HMAC-SHA256 over asset, variant and expiry) |
 
@@ -45,8 +45,9 @@ through a JSON handler.
 2. `PUT /v1/media/part` relays one part into that multipart upload (`UploadPart`). The signed
    token is the credential; no session needed. Nothing is written to this host's disk.
 3. `POST …/media/:id/complete` completes the multipart upload, reads the object back into scratch
-   space, checks the byte count, and asks `ffprobe` what the file really is. The client's
-   `content-type` and the extension are never trusted.
+   space, checks the byte count, and reads what the file really is from its headers. The client's
+   `content-type`, the extension and what the browser found are never trusted; the browser does
+   not even send what it found. What this check covers: [Upload checks](#upload-checks).
 4. The row is marked `ready` only after those bytes have been read, so a `ready` row always points
    at an object that exists. The scratch copy is deleted immediately: the bucket is the only copy.
 
@@ -83,7 +84,7 @@ attempt ends.
 
 The browser converts; the API does not. `planMedia()` in `shared/src/media/plan.ts` decides, from the
 facts of a file, whether one platform can publish it unchanged. The browser asks it before uploading.
-`publishableAsset()` asks it again at publish time, on what `ffprobe` read from the stored bytes, and
+`publishableAsset()` asks it again at publish time, on what the API read from the stored bytes, and
 fails the job with `preparation_required` when the answer is "convert".
 
 ## 5. Cleanup
@@ -152,12 +153,49 @@ process died in the middle of them to a person after an hour, so they cannot hol
 - Preview links expire in 15 minutes, links to convert a stored file in an hour, provider links and the
   TikTok relay in six hours.
 
+### Upload checks
+
+All of these are made by the API, on its own numbers or on the stored bytes:
+
+| Check | Where |
+| --- | --- |
+| Signed in, member of the workspace, allowed to upload; the file belongs to that workspace | `routes/media.ts`, `getAssetRow` |
+| Declared size within `MAX_UPLOAD_MB` | `createUploadSession` |
+| Each part: signed link, part number, exact size; the request body is bounded | `appendPart`, `bodyLimit` |
+| Every part has arrived, and the stored object has exactly the declared number of bytes | `completeUpload` |
+| Signature **and** structure of a JPEG, PNG, WebP, GIF, MP4, MOV, WebM or MKV, with a picture size | `probeMedia` |
+| Picture or video, as declared | `assertProbeMatchesDeclaration` |
+| Format, codecs, size, length, frame rate, bitrate and index against the platform's rules | `planMedia`, before a job is queued and again when it publishes |
+
+Until January 2027 ffprobe made the last three possible. Without it:
+
+- **Less is known about some files.** The length and frame rate of a fragmented MP4, the frame rate of
+  a WebM or MKV that does not state it, and the channel count of MP3 in an MP4 stay unknown here. The
+  browser knows all but the last. Unknown is never a reason to refuse, so a client that skips the
+  browser's checks can queue such a file, and the platform then refuses it.
+- **Damage inside the streams is not noticed.** ffprobe looked at the first packets. The API reads the
+  index only: a file with a correct index and broken pictures is stored.
+- **The reading happens in the API's own process.** ffprobe could be stopped after 30 seconds. The
+  readers are bounded instead: at most 10,000 reads of a file, and no more than 16 MB at a time.
+- **Fewer formats are stored**: see [Formats](./media-preparation.md#formats).
+
+In return no uploaded file reaches FFmpeg's native parsers any more.
+
+The `file-type` package was tried for the signatures and not added. It looks at the signature only: it
+calls `FF D8 FF` followed by a script a JPEG, and an MP4 signature followed by zeros an MP4. Both are
+refused here. It also brings nine packages and parsers for formats nobody uploads; its ASF parser had
+an endless loop (CVE-2026-31808).
+
 ## 7. Tests
 
-- `api/test/media-plan.test.ts` — the planner, and the header readers against ffprobe on real files.
+- `api/test/media-plan.test.ts` — the planner.
+- `api/test/media-processing.test.ts` — the file check against what ffprobe said about the same files,
+  refusals, and damaged files.
+- `api/test/upload-validation.test.ts` — over HTTP: false metadata, sizes, and other people's files.
 - `api/test/asset-retention.test.ts` — what keeps a file, failed deletions, interrupted uploads.
 - `api/test/media-storage.test.ts` — the S3 commands, pass-through, refusals, the `tmp/` window.
-- `api/test/no-server-conversion.test.ts` — records every process the API starts.
+- `api/test/no-server-conversion.test.ts` — records every process the API starts, which is none, with an
+  empty `PATH`.
 - `api/test/media-relay.test.ts` — the TikTok relay over a real socket.
 - `api/test/publish-engine.test.ts` (`publishing media`) — several destinations, partial failures,
   retries and scheduled posts that share a file.

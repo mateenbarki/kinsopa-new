@@ -60,44 +60,59 @@ export class UnreadableFileError extends Error {
 /** A picture to show for a file the browser itself cannot show. */
 type OnPreview = (preview: Blob) => void;
 
+/** The size the browser itself shows a picture at. Null when it cannot open it. */
+async function nativeSize(file: File): Promise<{ width: number; height: number } | null> {
+  const url = URL.createObjectURL(file);
+  try {
+    return await new Promise((resolve) => {
+      const image = new Image();
+      image.onload = () =>
+        resolve(
+          image.naturalWidth > 0 && image.naturalHeight > 0
+            ? { width: image.naturalWidth, height: image.naturalHeight }
+            : null,
+        );
+      image.onerror = () => resolve(null);
+      image.src = url;
+    });
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
+/** A HEIC photo in a browser that cannot show it, opened with libheif. */
+async function openHeic(file: File, onPreview?: OnPreview): Promise<{ width: number; height: number }> {
+  try {
+    const opened = await runInWorker({ task: 'picture', file });
+    if (opened.type !== 'picture') throw new Error('No picture.');
+    onPreview?.(opened.preview);
+    return opened;
+  } catch (error) {
+    throw new UnreadableFileError(
+      error instanceof UnsupportedConversionError
+        ? `This browser cannot open this HEIC photo. ${error.message} Export it as JPEG, or use Safari.`
+        : `${error instanceof Error ? error.message : 'This HEIC photo cannot be read.'} You can also export it as JPEG.`,
+    );
+  }
+}
+
+/** The bytes say which format it is; the browser's own decoder says how large, and upright. */
 async function inspectImage(file: File, onPreview?: OnPreview): Promise<MediaFacts> {
   const header = readImageHeader(
     new Uint8Array(await file.slice(0, IMAGE_HEADER_BYTES).arrayBuffer()),
   );
-  let width = header?.width ?? null;
-  let height = header?.height ?? null;
-  if (!width || !height) {
-    // HEIC and AVIF keep their size where only a decoder finds it, and whether there is
-    // one decides whether the photo can be used here at all.
-    try {
-      const bitmap = await createImageBitmap(file);
-      width = bitmap.width;
-      height = bitmap.height;
-      bitmap.close();
-    } catch {
-      if (!isHeic(header?.mimeType ?? '')) {
-        throw new UnreadableFileError('This is not an image this browser can open.');
-      }
-      try {
-        const opened = await runInWorker({ task: 'picture', file });
-        if (opened.type !== 'picture') throw new Error('No picture.');
-        ({ width, height } = opened);
-        onPreview?.(opened.preview);
-      } catch (error) {
-        throw new UnreadableFileError(
-          error instanceof UnsupportedConversionError
-            ? `This browser cannot open this HEIC photo. ${error.message} Export it as JPEG, or use Safari.`
-            : `${error instanceof Error ? error.message : 'This HEIC photo cannot be read.'} You can also export it as JPEG.`,
-        );
-      }
-    }
+  if (!header) {
+    throw new UnreadableFileError('This is not an image we can read. Use JPEG, PNG, WebP or HEIC.');
   }
+  const size =
+    (await nativeSize(file)) ?? (isHeic(header.mimeType) ? await openHeic(file, onPreview) : null);
+  if (!size) throw new UnreadableFileError('This is not an image this browser can open.');
   return {
     kind: 'image',
-    mimeType: header?.mimeType ?? (file.type || guessMime(file.name)),
+    mimeType: header.mimeType,
     sizeBytes: file.size,
-    width,
-    height,
+    width: size.width,
+    height: size.height,
     durationSec: null,
   };
 }
@@ -132,15 +147,19 @@ function playerDuration(file: File): Promise<number | null> {
   });
 }
 
+/**
+ * Mediabunny reads it in the worker. The header reader alone is the way out for a browser
+ * that cannot start that worker, and for the odd file Mediabunny does not take.
+ */
 async function inspectVideo(file: File): Promise<MediaFacts> {
+  try {
+    const found = await runInWorker({ task: 'video', file });
+    if (found.type === 'video') return found.facts;
+  } catch {
+    // The header reader has the last word on whether this is a video at all.
+  }
   const header = await readVideoHeader(blobReader(file), file.size);
-  if (!header || !header.width || !header.height) {
-    try {
-      const found = await runInWorker({ task: 'video', file });
-      if (found.type === 'video') return found.facts;
-    } catch {
-      // Not a container anything here knows.
-    }
+  if (!header?.width || !header.height) {
     throw new UnreadableFileError(
       'This is not a video we can read. Use MP4, MOV, WebM, MKV or MPEG-TS.',
     );

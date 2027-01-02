@@ -68,13 +68,12 @@ That yields the access key id and secret. The account id is on the R2 overview p
 | `MEDIA_FAILED_RETENTION_HOURS` | no | default `168`: files of a failed post, kept for a retry |
 | `MEDIA_CLEANUP_ENABLED` | no | default `0`: `1` lets the API delete files no post needs any more |
 | `ADMIN_USER_IDS` | no | Clerk user ids allowed to run the administrator check; empty means nobody |
-| `MEDIA_TMP_DIR` | no | scratch space only (the copy ffprobe reads, the copy sent to a platform that takes bytes), default `/tmp/kinsopa-media` |
+| `MEDIA_TMP_DIR` | no | scratch space only (the copy that is checked, the copy sent to a platform that takes bytes), default `/tmp/kinsopa-media` |
 
 Credentials belong in the API's secret store only, never in a file in the repository.
 
-The API image also needs `ffprobe`, which the upload's `complete` step runs on the downloaded object.
-It contains no `ffmpeg`: nothing is converted on the server. `api/Dockerfile` checks both at build
-time, and `GET /healthz` reports `mediaTools.ffprobe`; see `DEPLOY.md`.
+The API needs no media tool: the upload's `complete` step reads the headers of the downloaded object
+itself, and nothing is converted on the server.
 
 ### Browser upload CORS
 
@@ -119,7 +118,7 @@ instead of proxying provider downloads through the API wherever the platform all
 | `POST …/media` | `CreateMultipartUpload` | A | 1 |
 | `PUT /v1/media/part` | `UploadPart` | A | 1 per part (`UPLOAD_PART_MB`, default 8 MB) |
 | `POST …/complete` | `CompleteMultipartUpload` | A | 1 |
-| `POST …/complete` | `GetObject` (the copy ffprobe reads) | B | 1 |
+| `POST …/complete` | `GetObject` (the copy that is checked) | B | 1 |
 | failure only | `AbortMultipartUpload` or `DeleteObject` | free | 1 |
 
 A file of up to 8 MB therefore costs 3 Class A requests and 1 Class B. An upload makes no

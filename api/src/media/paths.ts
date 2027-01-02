@@ -4,7 +4,7 @@
  * The stored media itself lives in the media store (Cloudflare R2, see
  * `storage.ts`). An upload is never staged on this host: its parts go into an R2
  * multipart upload as they arrive. Local disk is only ever scratch — the copy
- * ffprobe reads after an upload completes, and the copy an adapter sends to a platform
+ * that is checked after an upload completes, and the copy an adapter sends to a platform
  * that takes the bytes — and it lives under `MEDIA_TMP_DIR` (the OS temp directory),
  * not a data volume.
  */

@@ -327,7 +327,7 @@ describe('what is checked before and after an upload', () => {
   });
 
   it('converts an original after all when the server finds more wrong with it', async () => {
-    // The page could not tell the frame rate; ffprobe can.
+    // The page could not tell the frame rate; the server can.
     const { run, events, calls, sentTo } = setup([clip(videoFacts({ fps: null }))], ['instagram'], {
       onServer: { 'asset-1': videoFacts({ fps: 120 }) },
     });

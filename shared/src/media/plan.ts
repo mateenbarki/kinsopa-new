@@ -575,7 +575,7 @@ export function planPublish(input: {
 /** What this browser can do, measured before anything is attempted. */
 export interface LocalCapabilities {
   worker: boolean;
-  /** Codecs, by ffprobe name, that the browser can decode. */
+  /** Codecs, named as in `VideoHeader`, that the browser can decode. */
   decodeVideo: string[];
   encodeH264: boolean;
   /** Natively, or with the optional encoder that is loaded on demand. */

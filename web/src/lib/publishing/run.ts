@@ -289,8 +289,8 @@ export class PublishRun {
     const sources = await this.sources();
     let items = this.plan(sources);
     if (!items) return;
-    // The server reads an original more closely than this page does. When it finds that the
-    // original will not do after all, it is converted like any other.
+    // The server reads the stored original itself. When it finds that the original will not do
+    // after all, it is converted like any other.
     for (;;) {
       await this.everythingIsPossible(items);
       await this.prepare(items);

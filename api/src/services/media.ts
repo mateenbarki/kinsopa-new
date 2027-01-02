@@ -4,14 +4,14 @@
  * An upload is an R2 multipart upload from its first byte: each part the browser
  * sends is relayed into the bucket as it arrives, and completion assembles the
  * object. Nothing is staged under a media directory on this host, so the API
- * needs no writable data volume. Once the object exists, a scratch copy is read
- * by ffprobe — which decides what the file really is, never the extension or the
- * client's `content-type` — and the row is marked ready with real dimensions.
+ * needs no writable data volume. Once the object exists, the headers of a scratch copy
+ * decide what the file really is (`media/probe.ts`), never the extension, the client's
+ * `content-type` or what the browser found, and the row is marked ready with real dimensions.
  * The scratch copy is deleted immediately; the bucket stays the only copy.
  *
  * A platform is always given the uploaded file itself. Converting is the browser's job,
- * without exception: this module only checks, with ffprobe, that a stored file is
- * something the platform takes, and refuses to publish it when it is not.
+ * without exception: this module only checks that a stored file is something the
+ * platform takes, and refuses to publish it when it is not.
  *
  * Nothing here holds a whole video in memory: a part is the bounded Buffer the
  * route already received, and everything else streams.
@@ -188,7 +188,7 @@ export function toAssetDTO(row: MediaAssetRow): MediaAssetDTO {
   };
 }
 
-/** The planner's view of a stored file: everything ffprobe found in it. */
+/** The planner's view of a stored file: everything its headers say. */
 export function factsOfAsset(row: MediaAssetRow): MediaFacts {
   const { probe } = (row.metadata ?? {}) as { probe?: ProbeDetails };
   return {
@@ -426,7 +426,7 @@ export async function appendPart(input: { token: string; body: Buffer }): Promis
 }
 
 /**
- * Completes the multipart upload, then asks ffprobe what the file actually is.
+ * Completes the multipart upload, then reads what the file actually is.
  * The real MIME type, dimensions, duration and codecs replace what the client
  * claimed. A size that differs from the declared size — by even one byte — is
  * refused, and the object is removed so nothing broken stays in the bucket.
@@ -488,7 +488,7 @@ export async function completeUpload(input: {
         .where(eq(mediaAssets.id, row.id));
     }
 
-    // ffprobe reads a file, so the object is fetched into scratch space. The
+    // The check reads a file, so the object is fetched into scratch space. The
     // bucket stays the only copy: the row says "ready" only once these bytes
     // have been read, and the scratch directory is removed either way.
     const scratch = await createScratchDir('upload-');
@@ -679,7 +679,9 @@ async function publishUrlFor(row: MediaAssetRow, platform: PlatformKey): Promise
 /**
  * Files uploaded before the planner existed were stored without stream details, and
  * with a phone video's width and height the wrong way round. They are read once
- * more, when they are first needed.
+ * more, when they are first needed. Some are in formats that were accepted then and are
+ * not read any more, such as MPEG-TS: those keep what was recorded when they arrived,
+ * which is enough to know that the browser has to convert them.
  */
 async function withDetails(row: MediaAssetRow): Promise<MediaAssetRow> {
   if ((row.metadata as { probe?: unknown } | null)?.probe) return row;
@@ -690,9 +692,19 @@ async function withDetails(row: MediaAssetRow): Promise<MediaAssetRow> {
       throw notFound('That file is no longer stored. Upload it again.');
     }
     countClassB();
+    const probe = await probeMedia(filePath).catch((error: unknown) => {
+      if (error instanceof ApiError && error.statusCode < 500) return null;
+      throw error;
+    });
     const [updated] = await db
       .update(mediaAssets)
-      .set(probedColumns(await probeMedia(filePath)))
+      .set(
+        probe
+          ? probedColumns(probe)
+          : {
+              metadata: sql`coalesce(${mediaAssets.metadata}, '{}'::jsonb) || '{"probe": {}}'::jsonb`,
+            },
+      )
       .where(eq(mediaAssets.id, row.id))
       .returning();
     return updated ?? row;
@@ -702,8 +714,7 @@ async function withDetails(row: MediaAssetRow): Promise<MediaAssetRow> {
 }
 
 /**
- * A stored file as the browser needs it to convert it there: what ffprobe found in it
- * and a link to download it. This is how a file that was uploaded before the browser
+ * A stored file as the browser needs it to convert it there: what it is and a link to download it. This is how a file that was uploaded before the browser
  * prepared everything gets ready for a platform.
  */
 export async function storedMediaFor(
@@ -731,7 +742,7 @@ export function preparationMessage(platform: PlatformKey, reasons: { message: st
  * The stored file for one platform, with a signed link the platform can fetch.
  *
  * The browser prepared it, but what a browser says is not proof: the planner is asked
- * again here, on what ffprobe read from the stored bytes. A file that would still need
+ * again here, on what this API read from the stored bytes. A file that would still need
  * a conversion is refused. It is never converted here.
  */
 export async function publishableAsset(input: {

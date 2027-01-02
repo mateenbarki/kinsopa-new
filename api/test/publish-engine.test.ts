@@ -9,12 +9,10 @@
  *
  * Rows are created under a random workspace and deleted again at the end.
  */
-import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { promisify } from 'node:util';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { and, eq, inArray } from 'drizzle-orm';
 import { closeDatabase, db } from '../src/db/client.js';
@@ -32,6 +30,7 @@ import {
 } from '../src/db/schema.js';
 import { env } from '../src/env.js';
 import { originalObjectKey, setMediaStore } from '../src/media/storage.js';
+import { mediaFixture } from './helpers/media-fixtures.js';
 import { memoryMediaStore } from './helpers/memory-media-store.js';
 import { open, seal } from '../src/lib/crypto.js';
 import { adapterFor } from '../src/publish/adapters/index.js';
@@ -628,27 +627,12 @@ describe('token access', () => {
  */
 describe('publishing media', () => {
   const store = memoryMediaStore();
-  const run2 = promisify(execFile);
-  let dir = '';
-  let jpeg = '';
+  const jpeg = mediaFixture('photo.jpg');
   let secondPageId = '';
 
   beforeAll(async () => {
     setMediaStore(store);
     env.MEDIA_CLEANUP_ENABLED = true;
-
-    dir = await mkdtemp(path.join(tmpdir(), 'kinsopa-publish-media-'));
-    jpeg = path.join(dir, 'photo.jpg');
-    await run2('ffmpeg', [
-      '-y',
-      '-f',
-      'lavfi',
-      '-i',
-      'testsrc=size=1200x1500:rate=1',
-      '-frames:v',
-      '1',
-      jpeg,
-    ]);
 
     secondPageId = await createAccount('facebook', `page-two-${run}`);
   });
@@ -657,7 +641,6 @@ describe('publishing media', () => {
     setMediaStore(null);
     env.MEDIA_CLEANUP_ENABLED = false;
     await db.delete(mediaObjects).where(eq(mediaObjects.workspaceId, state.workspaceId));
-    if (dir) await rm(dir, { recursive: true, force: true });
   });
 
   async function uploadedPhoto(): Promise<{ assetId: string; key: string }> {

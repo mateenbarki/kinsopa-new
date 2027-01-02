@@ -7,7 +7,6 @@ import { allowedOrigins, env, r2Config } from './env.js';
 import { setDiagnosticLogger } from './media/diagnostics.js';
 import { redact } from './media/r2-errors.js';
 import { mediaStorageBackend } from './media/storage.js';
-import { refreshMediaTools } from './media/tools.js';
 import { describeDatabaseError } from './db/errors.js';
 import { ApiError, notFound, sendError, toApiError } from './lib/errors.js';
 import { authPlugin, defaultUserIdResolver, type UserIdResolver } from './plugins/auth.js';
@@ -152,21 +151,6 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
   await app.register(connectionRoutes);
   await app.register(oauthRoutes);
   await app.register(invitationRoutes);
-
-  // ffprobe is an OS package, not an npm dependency: an image that forgot it boots fine
-  // and only fails on the first upload. Report it once at startup — which build is
-  // running, where the binary was found, its version, and the PATH the process actually
-  // got — and expose the same result on /healthz. `path: null` means it is not in the
-  // image at all; `available: false` with a path means it is there but cannot run.
-  const { ffprobe } = await refreshMediaTools();
-  const runtime = {
-    build: env.BUILD_REVISION,
-    execPath: process.execPath,
-    ffprobe,
-    path: process.env.PATH ?? '',
-  };
-  if (ffprobe.available) app.log.info(runtime, 'media tools ready');
-  else app.log.error(runtime, 'ffprobe not found or not runnable: uploads cannot be checked.');
 
   // Media storage is the one integration whose absence stops uploads entirely, so
   // it is stated once, plainly, at startup.

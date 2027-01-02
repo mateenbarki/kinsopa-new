@@ -11,7 +11,7 @@ export type WorkerRequest =
     }
   /** Opens a picture the browser cannot, and makes a small version it can show. */
   | { task: 'picture'; file: File }
-  /** Reads a container the page's own header reader does not know. */
+  /** Reads what is in a video. */
   | { task: 'video'; file: File };
 
 export type WorkerResult =

@@ -1,14 +1,15 @@
 # Media preparation in the browser
 
 **Every conversion happens on the user's device.** There is no server-side conversion and no fallback
-to one. The API stores files, checks them with `ffprobe` and publishes them.
+to one. The API stores files, checks them itself ([what it checks](./media-relay.md#upload-checks)) and
+publishes them. Neither FFmpeg nor ffprobe is used anywhere.
 
 What happens between choosing a file and the publishing job, and where to change it. Storage and
 cleanup afterwards: [media-relay.md](./media-relay.md).
 
 ## The order
 
-1. **Choosing** a file reads its header on the device (`web/src/lib/media/files.ts`) and shows it
+1. **Choosing** a file inspects it on the device (see [Inspection](#inspection)) and shows it
    through an object URL. Nothing is sent. "Save to drafts" keeps the files in this browser's
    IndexedDB; the server only learns their names.
 2. **Post / Schedule** starts a `PublishRun` (`web/src/lib/publishing/run.ts`):
@@ -19,6 +20,23 @@ cleanup afterwards: [media-relay.md](./media-relay.md).
 A failed run can be started again: finished conversions are reused, a half-finished upload continues
 with its missing parts, and the post is never created twice. Cancelling stops the worker, deletes what
 was uploaded and leaves the composer as it was.
+
+## Inspection
+
+`inspectFile()` in `web/src/lib/media/files.ts` returns the `MediaFacts` the planner works with.
+
+| File | Read by | Gives |
+| --- | --- | --- |
+| Video | Mediabunny in the worker (`worker/describeVideo.ts`) | container, codecs, size as shown, rotation, length, frame rate, number of audio tracks, channels, sample rate |
+| Picture | its signature (`shared/src/media/imageHeader.ts`) and the browser's own `Image` | format, size as shown |
+| HEIC the browser cannot open | libheif in the worker (`worker/heic.ts`) | size, and a preview |
+
+The index position and fragmentation of an MP4, which Mediabunny does not report, come from
+`shared/src/media/videoHeader.ts`. The API uses that reader for its own check, and its size and frame
+rate are preferred here too, so both sides reach the same plan. It also reads the video alone where
+the worker cannot start.
+
+None of this is sent to the API. It decides what is prepared, never what is allowed.
 
 ## The planner
 
@@ -43,15 +61,16 @@ wrong. Destinations that need the same file share it.
 
 ## The worker
 
-`web/src/lib/media/worker/convert.worker.ts` does every conversion, one worker per file. It is not
-started when nothing has to be converted. Pictures use the browser's own canvas, `index` is a few lines
-of our own, and only `remux` and `transcode` load Mediabunny (`convertVideo.ts`), as a separate file.
+`web/src/lib/media/worker/convert.worker.ts` inspects every video and does every conversion, one
+worker per file. Pictures use the browser's own canvas and `index` is a few lines of our own.
+Inspecting a video loads Mediabunny's readers; only `remux` and `transcode` load the rest
+(`convertVideo.ts`). Both are separate files.
 `@mediabunny/aac-encoder` is loaded only in a browser that cannot encode AAC itself. Results are
 written to the browser's private file system instead of memory and removed after the publish.
 
 Nothing is uploaded until every file is ready, and a converted file is read back and compared with
 what its destinations ask for first. An uploaded video original is compared once more with what
-`ffprobe` found in it; if it will not do after all, it is removed and converted.
+the API read from it; if it will not do after all, it is removed and converted.
 
 ## Optional decoders
 
@@ -60,7 +79,8 @@ gzipped.
 
 | Module | For | Size |
 | --- | --- | --- |
-| `mediabunny` (with our conversion code) | any `remux` or `transcode`, MPEG-TS | 135 KB |
+| `mediabunny`, its readers | choosing any video | 106 KB |
+| `mediabunny`, the rest (with our conversion code) | any `remux` or `transcode` | 30 KB |
 | `@mediabunny/aac-encoder` | browsers that cannot encode AAC | 286 KB |
 | `libheif-js` | HEIC photos the browser cannot open | 519 KB |
 | `@hevcjs/mediabunny-plugin` | HEVC video the browser cannot decode | 192 KB |
@@ -87,7 +107,7 @@ If somebody skips the browser's checks, the API still refuses: `preparation_requ
 Posts from before this existed can hold files their platform would refuse. They are handled in
 `PublishRun` too:
 
-1. `GET …/media/:id/source` returns what `ffprobe` found and a signed link (one hour).
+1. `GET …/media/:id/source` returns what the API read from it and a signed link (one hour).
 2. The browser downloads the original to its private file system, converts it, checks it and uploads
    the result as a file of its own.
 3. An old draft is published with the new file. For a post that was already sent, `PUT
@@ -129,6 +149,17 @@ Known limits:
 - **Not supported:** AVI, WMV, FLV and other containers; MPEG-2, MPEG-4 Part 2 (DivX, Xvid) and VC-1
   video; DTS and TrueHD sound that has to be converted; camera RAW, TIFF, BMP and SVG pictures. The
   user is told to export another format.
+
+## Formats
+
+| | The browser takes | The API stores |
+| --- | --- | --- |
+| Pictures | JPEG, PNG, WebP, GIF, HEIC | JPEG, PNG, WebP, GIF |
+| Videos | MP4, MOV, WebM, MKV, MPEG-TS | MP4, MOV, WebM, MKV |
+
+What is only in the first column is always converted before the upload. AVI, MPEG-TS, BMP and TIFF
+passed the API's check while it used ffprobe, but no platform was ever given one. Files stored in
+those formats keep what was recorded about them, and MPEG-TS can still be prepared in the browser.
 
 ## Direct uploads to R2
 
