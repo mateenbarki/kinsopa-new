@@ -1,6 +1,6 @@
 /**
- * ffmpeg and ffprobe are OS packages in the API image, not npm dependencies.
- * The startup check reports whether both are executable on PATH; /healthz
+ * ffprobe is an OS package in the API image, not an npm dependency. The startup check
+ * reports whether it is executable on PATH; /healthz
  * exposes the same result so a deploy can be checked without an upload.
  */
 import { randomUUID } from 'node:crypto';
@@ -36,24 +36,22 @@ afterAll(async () => {
 });
 
 describe('media tools', () => {
-  it('finds and runs ffmpeg and ffprobe on PATH', async () => {
+  it('finds and runs ffprobe on PATH, and looks for nothing else', async () => {
     const tools = await checkMediaTools();
-    expect(tools.ffmpeg.available).toBe(true);
+    expect(Object.keys(tools)).toEqual(['ffprobe']);
     expect(tools.ffprobe.available).toBe(true);
-    expect(tools.ffmpeg.version).toMatch(/^\d+\./);
     expect(tools.ffprobe.version).toMatch(/^\d+\./);
   });
 
-  it('resolves each binary to an absolute path', async () => {
+  it('resolves the binary to an absolute path', async () => {
     const tools = await checkMediaTools();
     // The reported path is what an operator checks in a container: a bare name
     // would hide which file actually ran.
-    expect(tools.ffmpeg.path).toMatch(/^\//);
     expect(tools.ffprobe.path).toMatch(/^\//);
     expect(await mediaToolCommand('ffprobe')).toBe(tools.ffprobe.path);
   });
 
-  it('still finds the binaries when PATH does not contain their directory', async () => {
+  it('still finds the binary when PATH does not contain their directory', async () => {
     const original = process.env.PATH;
     try {
       // A container whose PATH was overridden: `command -v` finds nothing, the
@@ -61,7 +59,6 @@ describe('media tools', () => {
       process.env.PATH = '';
       resetMediaToolCache();
       const tools = await refreshMediaTools();
-      expect(tools.ffmpeg.available).toBe(true);
       expect(tools.ffprobe.available).toBe(true);
       expect(tools.ffprobe.path).toMatch(/^\/(usr\/)?(local\/)?bin\/ffprobe$/);
     } finally {
@@ -74,10 +71,8 @@ describe('media tools', () => {
   it('reports the startup check on /healthz', async () => {
     const response = await app.inject({ method: 'GET', url: '/healthz' });
     const body = response.json();
-    expect(body.mediaTools).toMatchObject({
-      ffmpeg: { available: true },
-      ffprobe: { available: true },
-    });
+    expect(body.mediaTools).toMatchObject({ ffprobe: { available: true } });
+    expect(body.mediaTools).not.toHaveProperty('ffmpeg');
     // Which build answers: `unknown` unless the image was stamped at build time.
     expect(typeof body.build.revision).toBe('string');
   });
@@ -130,8 +125,6 @@ describe('executable discovery', () => {
         path: fake,
         error: null,
       });
-      // Not in that directory and not on PATH: absent, and said so.
-      expect(tools.ffmpeg).toMatchObject({ available: false, path: null, error: 'not_found' });
     });
   });
 

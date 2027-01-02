@@ -7,7 +7,7 @@ import type { TokenBundle } from '../../services/tokens.js';
  * An adapter never decides *whether* a post may go to a platform — the shared
  * rules (`checkTarget`) and the engine did that before queueing. It takes the media
  * the engine prepared for this platform and post type,
- * publishes exactly that (never cropping, trimming or transcoding on its own)
+ * publishes exactly that (never cropping, trimming or converting anything)
  * and reports what the provider said.
  */
 
@@ -16,7 +16,8 @@ export interface PreparedMedia {
   kind: 'image' | 'video';
   /**
    * Signed, expiring URL for providers that fetch the file themselves. It stays
-   * valid for the whole download window (`MEDIA_SIGNED_URL_TTL_SECONDS`).
+   * valid for the whole download window (`MEDIA_SIGNED_URL_TTL_SECONDS`). On the bucket's
+   * own host, except for TikTok photos, which come from this API.
    */
   url: string;
   /**

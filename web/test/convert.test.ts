@@ -17,7 +17,7 @@ import { convertFile } from '../src/lib/media/convert';
 import { blobReader, inspectFile } from '../src/lib/media/files';
 import { convertVideo } from '../src/lib/media/worker/convertVideo';
 import { drawImage, placeImage } from '../src/lib/media/worker/drawImage';
-import type { ConvertRequest, ConvertResponse } from '../src/lib/media/worker/messages';
+import type { WorkerRequest, WorkerResponse } from '../src/lib/media/worker/messages';
 import { moveIndexFirst } from '../src/lib/media/worker/moveIndex';
 import { phoneVideo, pngFacts, pngFile, screenRecording, videoFacts } from './helpers';
 
@@ -66,8 +66,8 @@ describe('re-wrapping with Mediabunny', () => {
     const progress: number[] = [];
     const result = await convertVideo({
       file,
+      facts,
       profile,
-      audioChannels: facts.audioChannels ?? null,
       tempName: 'test.mp4',
       onProgress: (value) => progress.push(value),
     });
@@ -85,9 +85,10 @@ describe('re-wrapping with Mediabunny', () => {
   });
 
   it('reports an encode this environment has no codec for as unsupported', async () => {
-    const profile = { ...profileFor(videoFacts({ videoCodec: 'vp8' })), width: 96, height: 160 } as VideoProfile;
+    const facts = videoFacts({ videoCodec: 'vp8' });
+    const profile = { ...profileFor(facts), width: 96, height: 160 } as VideoProfile;
     await expect(
-      convertVideo({ file: screenRecording(), profile, audioChannels: 1, tempName: 't', onProgress: () => {} }),
+      convertVideo({ file: screenRecording(), facts, profile, tempName: 't', onProgress: () => {} }),
     ).rejects.toMatchObject({ name: 'UnsupportedConversionError' });
   });
 });
@@ -125,17 +126,17 @@ describe('drawing a picture', () => {
 
   it('lays the picture over white and gives up quality only to fit the limit', async () => {
     const small = surface([90]);
-    await drawImage(new Blob(), profile, small.create);
+    await drawImage(new Blob(), 'image/png', profile, small.create);
     expect(small.steps).toEqual(['colour #ffffff', 'background', 'picture']);
     expect(small.qualities).toEqual([0.95]);
 
     const large = surface([300, 150, 99]);
-    expect((await drawImage(new Blob(), profile, large.create)).size).toBe(99);
+    expect((await drawImage(new Blob(), 'image/png', profile, large.create)).size).toBe(99);
     expect(large.qualities).toHaveLength(3);
   });
 
   it('does not pass on the blank picture of a canvas that was too large', async () => {
-    await expect(drawImage(new Blob(), profile, surface([10], 0).create)).rejects.toMatchObject({
+    await expect(drawImage(new Blob(), 'image/png', profile, surface([10], 0).create)).rejects.toMatchObject({
       name: 'UnsupportedConversionError',
     });
   });
@@ -143,8 +144,8 @@ describe('drawing a picture', () => {
 
 describe('the worker', () => {
   const loaded = { library: false };
-  const posted: ConvertResponse[] = [];
-  let handler: (event: { data: ConvertRequest }) => void;
+  const posted: WorkerResponse[] = [];
+  let handler: (event: { data: WorkerRequest }) => void;
 
   beforeEach(async () => {
     vi.resetModules();
@@ -154,7 +155,7 @@ describe('the worker', () => {
       return { convertVideo: async () => new Blob(['mp4']) };
     });
     posted.length = 0;
-    vi.stubGlobal('postMessage', (message: ConvertResponse) => posted.push(message));
+    vi.stubGlobal('postMessage', (message: WorkerResponse) => posted.push(message));
     await import('../src/lib/media/worker/convert.worker');
     handler = self.onmessage as never;
   });
@@ -163,7 +164,7 @@ describe('the worker', () => {
     self.onmessage = null;
   });
   const ask = async (file: File, facts: MediaFacts) => {
-    handler({ data: { file, facts, profile: profileFor(facts), tempName: 't' } });
+    handler({ data: { task: 'convert', file, facts, profile: profileFor(facts), tempName: 't' } });
     await vi.waitFor(() => expect(posted.length).toBeGreaterThan(0));
     return posted.at(-1)!;
   };
@@ -187,14 +188,14 @@ describe('the worker', () => {
 describe('convertFile', () => {
   const workers: FakeWorker[] = [];
   class FakeWorker {
-    onmessage: (event: { data: ConvertResponse }) => void = () => {};
+    onmessage: (event: { data: WorkerResponse }) => void = () => {};
     onerror = () => {};
     terminated = false;
-    request?: ConvertRequest;
+    request?: WorkerRequest;
     constructor() {
       workers.push(this);
     }
-    postMessage(request: ConvertRequest) {
+    postMessage(request: WorkerRequest) {
       this.request = request;
     }
     terminate() {

@@ -1,19 +1,17 @@
 /** The order of a publish, and what each destination ends up with. */
 import { describe, expect, it, vi } from 'vitest';
-import type { MediaLimitsDTO, PlatformKey } from '@kinsopa/shared';
+import type { MediaFacts, MediaLimitsDTO, PlatformKey } from '@kinsopa/shared';
 import { ApiClientError } from '../src/lib/api';
 import type { ConvertInput } from '../src/lib/media/convert';
 import type { uploadFile } from '../src/lib/media/upload';
 import { UnsupportedConversionError } from '../src/lib/media/worker/messages';
 import { PublishRun, type MediaChoice, type PublishInput, type PublishMedia } from '../src/lib/publishing/run';
+import { preparationFor } from '../src/lib/publishing/prepare';
 import type { PublishPostPayload } from '../src/lib/queries';
 import { pngFacts, pngFile, post, variant, videoFacts, webmFacts } from './helpers';
 
 const MB = 1024 * 1024;
-const limits: MediaLimitsDTO = {
-  maxUploadBytes: 250 * MB,
-  serverRender: { maxBytes: 250 * MB, maxDurationSec: 600, maxEdge: 2560 },
-};
+const limits: MediaLimitsDTO = { maxUploadBytes: 250 * MB };
 type UploadInput = Parameters<typeof uploadFile>[0];
 type Call = { method: string; path: string; body?: PublishPostPayload };
 
@@ -34,10 +32,25 @@ const png: PublishMedia = {
   facts: pngFacts,
 };
 
+const stored = (kind: 'image' | 'video', idFor: (accountId: string) => string): PublishMedia => ({
+  source: 'asset',
+  fileName: kind === 'image' ? 'Image' : 'Video',
+  kind,
+  fit: null,
+  choiceFor: (accountId) => ({ assetId: idFor(accountId), fit: null }),
+});
+const jpegFacts: MediaFacts = { ...pngFacts, mimeType: 'image/jpeg' };
+
 function setup(
   media: PublishMedia[],
   platforms: PlatformKey[],
-  options: { postId?: string; encodes?: boolean } = {},
+  options: {
+    postId?: string;
+    encodes?: boolean;
+    /** What the server finds in a stored file, by asset id. */
+    onServer?: Record<string, MediaFacts>;
+    then?: PublishInput['then'];
+  } = {},
 ) {
   const events: string[] = [];
   const calls: Call[] = [];
@@ -48,6 +61,8 @@ function setup(
     upload: async (_input: UploadInput): Promise<void> => undefined,
     publish: async (): Promise<void> => undefined,
     postStatus: 'draft' as 'draft' | 'queued',
+    /** What a conversion turns out to have made; right unless a test says otherwise. */
+    made: {} as Partial<MediaFacts>,
   };
   const input: PublishInput = {
     workspaceId: 'w',
@@ -56,7 +71,7 @@ function setup(
     accounts: platforms.map((platform) => ({ id: platform, platform })),
     media,
     scheduled: false,
-    payload: (files: Record<string, MediaChoice[]>) => ({
+    then: options.then ?? { kind: 'publish', payload: (files: Record<string, MediaChoice[]>) => ({
       postType: 'video',
       body: 'Hello',
       hashtags: [],
@@ -67,8 +82,10 @@ function setup(
         media: files[id]!,
         options: {},
       })),
-    }),
+    }) },
   };
+  let converting: ConvertInput | null = null;
+  const downloaded = vi.fn(async () => undefined);
   const run = new PublishRun(input, {
     limits: async () => limits,
     detect: async () => ({
@@ -79,9 +96,25 @@ function setup(
     }),
     convert: async (request) => {
       events.push(`convert ${request.profile.mime}`);
+      converting = request;
       await answers.convert(request);
       request.signal.throwIfAborted();
       return { blob: new Blob(['converted'], { type: request.profile.mime }), dispose };
+    },
+    inspect: async (file) => {
+      const { facts, profile } = converting!;
+      const made: MediaFacts = profile.kind === 'image' ? facts : videoFacts({ fps: profile.fps ?? facts.fps });
+      return { ...made, mimeType: profile.mime, width: profile.width, height: profile.height, sizeBytes: file.size, ...answers.made };
+    },
+    stored: async (assetId) => {
+      calls.push({ method: 'GET', path: `source ${assetId}` });
+      const facts = options.onServer?.[assetId] ?? (media[0]?.kind === 'image' ? jpegFacts : videoFacts());
+      return { assetId, fileName: 'stored', facts, url: `https://api.test/${assetId}` };
+    },
+    download: async (request) => {
+      events.push(`download ${request.url}`);
+      request.onProgress(request.sizeBytes);
+      return { file: new File(['stored'], request.fileName, { type: request.mimeType }), dispose: downloaded };
     },
     upload: async (request) => {
       events.push(`upload ${request.mimeType}`);
@@ -106,7 +139,7 @@ function setup(
     calls
       .findLast((call) => call.path.endsWith('/publish'))!
       .body!.targets.find((target) => target.socialAccountId === id)!.media;
-  return { run, events, calls, uploads, dispose, answers, sentTo };
+  return { run, events, calls, uploads, dispose, downloaded, answers, sentTo };
 }
 
 describe('what is prepared and uploaded', () => {
@@ -144,18 +177,85 @@ describe('what is prepared and uploaded', () => {
     expect(events.slice(2)).toEqual(['upload image/jpeg', 'upload image/jpeg', 'publish']);
   });
 
-  it('never uploads a stored file again', async () => {
-    const stored: PublishMedia = {
-      source: 'asset',
-      fileName: 'Image',
-      kind: 'image',
-      fit: null,
-      choiceFor: (accountId) => ({ assetId: `stored-for-${accountId}`, fit: null }),
-    };
-    const { run, events, sentTo } = setup([stored, png], ['facebook'], { postId: 'draft-1' });
+  it('never fetches or uploads a stored file that is fine as it is', async () => {
+    const { run, events, sentTo } = setup(
+      [stored('image', (account) => `stored-for-${account}`), png],
+      ['facebook'],
+      { postId: 'draft-1' },
+    );
     await run.start();
     expect(events).toEqual(['upload image/png', 'publish']);
     expect(sentTo('facebook').map((item) => item.assetId)).toEqual(['stored-for-facebook', 'asset-1']);
+  });
+
+  it('asks nothing about files for a text post', async () => {
+    const { run, events } = setup([], ['facebook']);
+    await run.start();
+    expect(events).toEqual(['publish']);
+  });
+});
+
+describe('a stored file a platform would refuse', () => {
+  const onServer = { old: pngFacts };
+
+  it('is fetched, converted here and stored again beside the original', async () => {
+    const { run, events, sentTo, calls, downloaded } = setup(
+      [stored('image', () => 'old')],
+      ['instagram', 'facebook'],
+      { postId: 'draft-1', onServer },
+    );
+    await run.start();
+    expect(events).toEqual([
+      'download https://api.test/old',
+      'convert image/jpeg',
+      'upload image/jpeg',
+      'publish',
+    ]);
+    expect(sentTo('instagram')).toEqual([{ assetId: 'asset-1', fit: null }]);
+    expect(sentTo('facebook')).toEqual([{ assetId: 'old', fit: null }]);
+    expect(calls.some((call) => call.method === 'DELETE')).toBe(false);
+    expect(downloaded).toHaveBeenCalledTimes(1);
+  });
+
+  it('goes back into the post that was waiting for it, which is then sent again', async () => {
+    const failed = post(
+      [
+        variant('instagram', {
+          socialAccountId: 'instagram', status: 'failed', errorCode: 'preparation_required', needsPreparation: true,
+          media: [{ id: 'old', assetId: 'old', kind: 'image', mimeType: 'image/png', sizeBytes: 64, width: 1600, height: 1200, durationSec: null }],
+        }),
+        variant('facebook', { status: 'failed', errorCode: '100' }),
+        variant('tiktok', { status: 'published' }),
+      ],
+      { postType: 'image' },
+    );
+    const input = preparationFor(failed, failed.variants)!;
+    expect(input.accounts).toEqual([{ id: 'instagram', platform: 'instagram' }]);
+    const { run, calls, events } = setup(input.media, ['instagram'], {
+      postId: 'post-1', onServer,
+      then: input.then,
+    });
+    await run.start();
+    expect(run.getState()).toMatchObject({ stage: 'registered', postId: 'post-1' });
+    expect(events).not.toContain('publish');
+    expect(calls.filter((call) => call.method !== 'GET').map(({ method, path, body }) => [method, path, body])).toEqual([
+      ['PUT', '/v1/workspaces/w/posts/post-1/targets/variant-instagram/media', { media: [{ assetId: 'asset-1', fit: null }] }],
+      ['POST', '/v1/workspaces/w/posts/post-1/retry', { variantIds: ['variant-instagram', 'variant-facebook'] }],
+    ]);
+  });
+
+  it('is left alone when no target needs it', () => {
+    const fine = post([variant('facebook', { status: 'failed' })]);
+    expect(preparationFor(fine, fine.variants)).toBeNull();
+  });
+
+  it('stays where it is when this browser cannot convert it', async () => {
+    const { run, events } = setup([stored('video', () => 'old')], ['instagram'], {
+      encodes: false, postId: 'draft-1', onServer: { old: webmFacts() },
+    });
+    await run.start();
+    expect(run.getState().failure!.action).toBe('none');
+    expect(events).toEqual([]);
   });
 });
 
@@ -215,41 +315,75 @@ describe('when something fails', () => {
   });
 });
 
-describe('when this browser cannot convert', () => {
-  it('asks before anything incompatible leaves the device', async () => {
-    const { run, events, uploads, sentTo } = setup(
-      [clip(webmFacts({ width: 1920, height: 1080 }))],
-      ['instagram', 'tiktok'],
-      { encodes: false },
-    );
+describe('what is checked before and after an upload', () => {
+  it('does not upload a conversion that came out wrong', async () => {
+    const { run, events, answers, dispose } = setup([clip(webmFacts())], ['instagram']);
+    answers.made = { videoCodec: 'vp9' };
     await run.start();
-    expect(run.getState().failure!.action).toBe('server');
-    expect(events).toEqual([]);
-
-    await run.start({ convertOnServer: true });
-    expect(events).toEqual(['upload video/webm', 'publish']);
-    expect(uploads).toHaveLength(1);
-    expect(sentTo('instagram')).toEqual(sentTo('tiktok'));
-  });
-
-  it('takes the same way out when the conversion itself finds out', async () => {
-    const { run, answers, events } = setup([clip(webmFacts())], ['instagram']);
-    answers.convert = async () => {
-      throw new UnsupportedConversionError('No decoder.');
-    };
-    await run.start();
-    expect(run.getState().failure!.action).toBe('server');
+    expect(run.getState().failure).toMatchObject({ action: 'retry' });
+    expect(run.getState().failure!.message).toContain('not what Instagram takes');
     expect(events).toEqual(['convert video/mp4']);
+    expect(dispose).toHaveBeenCalledTimes(1);
   });
 
-  it('explains, rather than offers, what the server cannot do either', async () => {
-    const { run, events } = setup([clip(webmFacts({ durationSec: 850 }))], ['instagram'], {
-      encodes: false,
+  it('converts an original after all when the server finds more wrong with it', async () => {
+    // The page could not tell the frame rate; ffprobe can.
+    const { run, events, calls, sentTo } = setup([clip(videoFacts({ fps: null }))], ['instagram'], {
+      onServer: { 'asset-1': videoFacts({ fps: 120 }) },
     });
     await run.start();
-    expect(run.getState().failure).toMatchObject({ action: 'none' });
-    expect(run.getState().failure!.message).toContain('10 minutes');
-    expect(events).toEqual([]);
+    expect(run.getState().stage).toBe('registered');
+    expect(events).toEqual(['upload video/mp4', 'convert video/mp4', 'upload video/mp4', 'publish']);
+    expect(calls.find((call) => call.method === 'DELETE')!.path).toContain('/media/asset-1');
+    expect(sentTo('instagram')[0]!.assetId).toBe('asset-2');
+  });
+});
+
+describe('when this browser cannot convert', () => {
+  const nothingLeft = ({ events, calls }: Pick<ReturnType<typeof setup>, 'events' | 'calls'>) => {
+    expect(events.some((event) => event.startsWith('upload'))).toBe(false);
+    expect(calls.filter((call) => call.method !== 'GET')).toEqual([]);
+  };
+
+  it('says what is wrong and what to do, and lets nothing leave the device', async () => {
+    const attempt = setup([clip(webmFacts())], ['instagram', 'tiktok'], { encodes: false });
+    await attempt.run.start();
+    const { action, message } = attempt.run.getState().failure!;
+    expect(action).toBe('none');
+    expect(message).toContain('clip.mp4 has to be converted for Instagram');
+    expect(message).toContain('cannot create H.264 video');
+    expect(message).toContain('Nothing was uploaded.');
+    expect(message).toContain('H.264 MP4');
+    expect(message).not.toMatch(/server/i);
+    nothingLeft(attempt);
+
+    // Asking again does not find another way either.
+    await attempt.run.start();
+    expect(attempt.run.getState().failure!.action).toBe('none');
+    nothingLeft(attempt);
+  });
+
+  it('says the same when only the conversion itself finds out', async () => {
+    const attempt = setup([png, clip(webmFacts())].slice(1), ['instagram']);
+    attempt.answers.convert = async () => {
+      throw new UnsupportedConversionError('This browser cannot read its audio.');
+    };
+    await attempt.run.start();
+    expect(attempt.run.getState().failure).toMatchObject({ action: 'none' });
+    expect(attempt.run.getState().failure!.message).toContain('cannot read its audio');
+    nothingLeft(attempt);
+  });
+
+  it('does not send the files that were fine either', async () => {
+    const attempt = setup([png, { ...png, fileName: 'second.png' }], ['instagram', 'facebook']);
+    let count = 0;
+    attempt.answers.convert = async () => {
+      count += 1;
+      if (count === 2) throw new UnsupportedConversionError('This picture is too large.');
+    };
+    await attempt.run.start();
+    expect(attempt.run.getState().failure!.message).toContain('second.png');
+    nothingLeft(attempt);
   });
 });
 

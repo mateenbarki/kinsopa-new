@@ -1,37 +1,30 @@
 /**
- * Lifecycle of temporary publishing media.
+ * Deleting what is stored, and trying again until it is gone.
  *
- * A render is uploaded to the store once and may be downloaded by several
- * destinations. Each destination is a publishing job, and each job holds its own
- * reference to the object, so the object is deleted only when no job still needs
- * it — never because one provider's API answered.
+ * Whether an uploaded file under `media/` is still needed is decided in
+ * `asset-retention.ts`. Once it is not, its deletion is queued here in the same
+ * transaction that removes its row, so a bucket that fails to answer is asked again.
+ * Those deletions are never given up on: no lifecycle rule covers `media/`.
  *
- * The rules, in order of authority:
+ * `tmp/` holds copies that earlier versions of the API converted for a publishing job.
+ * None are made any more; the ones that exist are still managed by the rules they were
+ * made under:
  *
- * 1. **A hold is per destination.** `holdObjectForJob` is idempotent: a retry of
- *    the same job re-holds the same object instead of copying it.
- * 2. **Acceptance is not consumption.** A job that is `processing` keeps its
- *    hold: the provider may still be downloading. Only a confirmed publish, a
- *    terminal failure or a cancellation releases it.
- * 3. **Nothing outlives its window.** Every object carries `expires_at`
- *    (`R2_TEMP_RETENTION_HOURS`, 24 h by default) and the bucket has a matching
- *    lifecycle rule. The sweep deletes at that age even if a destination still
- *    holds the object, because Cloudflare deletes it at that age anyway.
- * 4. **Deletion is idempotent and retried.** A failed delete is recorded with an
+ * 1. **Acceptance is not consumption.** A job that is `processing` keeps its hold: the
+ *    provider may still be downloading. Only a confirmed publish, a terminal failure or
+ *    a cancellation releases it.
+ * 2. **Nothing outlives its window.** Every copy carries `expires_at` and the bucket has
+ *    a matching lifecycle rule. The sweep deletes at that age even if a destination still
+ *    holds the copy, because Cloudflare deletes it at that age anyway.
+ * 3. **Deletion is idempotent and retried.** A failed delete is recorded with an
  *    attempt count and a backoff; deleting an already-deleted key is not an error.
- *
- * Holds and windows apply to `tmp/` objects only. Whether an uploaded file under
- * `media/` is still needed is decided in `asset-retention.ts`; once it is not, its
- * deletion is queued here so a bucket that fails to answer is asked again. Those
- * deletions are never given up on: no lifecycle rule covers `media/`.
  */
 
 import { and, eq, gt, inArray, ne, sql } from 'drizzle-orm';
-import type { PlatformKey } from '@kinsopa/shared';
 import { db } from '../db/client.js';
 import { mediaAssets, mediaObjectRefs, mediaObjects } from '../db/schema.js';
 import { env } from '../env.js';
-import { countClassA, isTempObjectKey, publishingMediaStore } from '../media/storage.js';
+import { countClassA, publishingMediaStore } from '../media/storage.js';
 import { scrub } from './adapters/http.js';
 
 export interface LifecycleLogger {
@@ -46,114 +39,10 @@ const DELETE_BACKOFF_CAP_MS = 60 * 60_000;
 /** A deleted row is kept this long as evidence, then dropped. */
 const ROW_RETENTION_MS = 24 * 60 * 60_000;
 
-export interface HoldInput {
-  workspaceId: string;
-  assetId: string;
-  postId: string | null;
-  jobId: string;
-  variantId: string | null;
-  platform: PlatformKey | null;
-  key: string;
-  profile: string;
-  mime: string;
-  sizeBytes: number;
-  /** True when these bytes were just uploaded, so the object's window restarts. */
-  fresh?: boolean;
-}
-
-export function tempObjectExpiry(from: Date = new Date()): Date {
-  return new Date(from.getTime() + env.R2_TEMP_RETENTION_HOURS * 60 * 60_000);
-}
-
 /** Backoff before the next deletion attempt: 1 min, 2, 4 … capped at an hour. */
 export function deleteBackoffMs(attempt: number): number {
   const safe = Number.isFinite(attempt) ? Math.max(0, Math.floor(attempt)) : 0;
   return Math.min(DELETE_BACKOFF_BASE_MS * 2 ** safe, DELETE_BACKOFF_CAP_MS);
-}
-
-/**
- * Registers the object (or finds the one already stored under this key) and
- * holds it for this publishing job. Safe to call on every attempt of a job.
- */
-export async function holdObjectForJob(input: HoldInput): Promise<void> {
-  if (!isTempObjectKey(input.key)) {
-    throw new Error('Only temporary publishing objects are lifecycle managed.');
-  }
-
-  const now = new Date();
-  const [object] = await db
-    .insert(mediaObjects)
-    .values({
-      workspaceId: input.workspaceId,
-      assetId: input.assetId,
-      postId: input.postId,
-      jobId: input.jobId,
-      key: input.key,
-      profile: input.profile,
-      mime: input.mime,
-      sizeBytes: input.sizeBytes,
-      state: 'stored',
-      expiresAt: tempObjectExpiry(now),
-      createdAt: now,
-      updatedAt: now,
-    })
-    .onConflictDoUpdate({
-      target: mediaObjects.key,
-      set: input.fresh
-        ? {
-            state: 'stored',
-            sizeBytes: input.sizeBytes,
-            mime: input.mime,
-            attempts: 0,
-            nextAttemptAt: null,
-            lastError: null,
-            deletedAt: null,
-            expiresAt: tempObjectExpiry(now),
-            updatedAt: now,
-          }
-        : { sizeBytes: input.sizeBytes, mime: input.mime, updatedAt: now },
-    })
-    .returning({ id: mediaObjects.id });
-
-  if (!object) return;
-
-  await db
-    .insert(mediaObjectRefs)
-    .values({
-      objectId: object.id,
-      publishJobId: input.jobId,
-      variantId: input.variantId,
-      platform: input.platform,
-      state: 'held',
-      createdAt: now,
-      updatedAt: now,
-    })
-    .onConflictDoUpdate({
-      target: [mediaObjectRefs.objectId, mediaObjectRefs.publishJobId],
-      // A retried job holds the object again; a released hold is reopened rather
-      // than duplicated, so the row count stays one per destination.
-      set: { state: 'held', releasedAt: null, updatedAt: now },
-    });
-}
-
-/**
- * Is a cached render still there and still young enough to hand to a provider?
- *
- * The registry answers, not the store: a `HEAD` per publish would be a Class B
- * operation for a question the database already knows. Objects past half their
- * window are re-rendered instead of reused, so a link is never given out for an
- * object the lifecycle rule is about to remove.
- */
-export async function tempObjectUsable(key: string): Promise<boolean> {
-  const rows = await db
-    .select({ state: mediaObjects.state, createdAt: mediaObjects.createdAt })
-    .from(mediaObjects)
-    .where(eq(mediaObjects.key, key))
-    .limit(1);
-  const row = rows[0];
-  if (!row || row.state !== 'stored') return false;
-  const halfLifeMs = (env.R2_TEMP_RETENTION_HOURS * 60 * 60_000) / 2;
-  return Date.now() - row.createdAt.getTime() < halfLifeMs;
 }
 
 export interface DeleteOutcome {

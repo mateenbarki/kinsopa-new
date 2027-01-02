@@ -582,14 +582,6 @@ export interface LocalCapabilities {
   encodeAac: boolean;
 }
 
-/** The limits of the exceptional server-side conversion. */
-export interface ServerRenderLimits {
-  maxBytes: number;
-  maxDurationSec: number;
-  /** Longest side of the source, in pixels. */
-  maxEdge: number;
-}
-
 export type Support = { supported: true } | { supported: false; reason: string };
 
 const yes: Support = { supported: true };
@@ -612,28 +604,6 @@ export function localSupport(
   }
   if (profile.audio === 'aac' && !capabilities.encodeAac) {
     return no('This browser cannot create AAC audio.');
-  }
-  return yes;
-}
-
-/** Whether the server may convert this file without risking the whole API. */
-export function serverSupport(
-  profile: OutputProfile,
-  facts: MediaFacts,
-  limits: ServerRenderLimits,
-): Support {
-  // Copying streams and re-encoding one picture are cheap at any length.
-  if (profile.kind === 'image' || profile.video === 'copy') return yes;
-  if (facts.sizeBytes > limits.maxBytes) {
-    return no(`Kinsopa’s server converts videos up to ${formatBytes(limits.maxBytes)}.`);
-  }
-  if (facts.durationSec && facts.durationSec > limits.maxDurationSec) {
-    return no(
-      `Kinsopa’s server converts videos up to ${Math.round(limits.maxDurationSec / 60)} minutes long.`,
-    );
-  }
-  if (Math.max(facts.width ?? 0, facts.height ?? 0) > limits.maxEdge) {
-    return no(`Kinsopa’s server converts videos up to ${limits.maxEdge} pixels on the long side.`);
   }
   return yes;
 }

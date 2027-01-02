@@ -11,6 +11,9 @@ import {
   type ByteReader,
   type MediaFacts,
 } from '@kinsopa/shared';
+import { isHeic } from './worker/drawImage';
+import { UnsupportedConversionError } from './worker/messages';
+import { runInWorker } from './worker/run';
 
 /** Fallback when the browser reports no type (common for HEIC and drag/drop). */
 export function guessMime(fileName: string): string {
@@ -28,12 +31,16 @@ export function guessMime(fileName: string): string {
     mov: 'video/quicktime',
     webm: 'video/webm',
     mkv: 'video/x-matroska',
+    ts: 'video/mp2t',
+    mts: 'video/mp2t',
+    m2ts: 'video/mp2t',
   };
   return known[extension] ?? 'application/octet-stream';
 }
 
 export function kindForFile(file: File): 'image' | 'video' | null {
-  const mime = file.type || guessMime(file.name);
+  // Some systems name an unrelated type for .ts and .mts, or none for HEIC.
+  const mime = /^(image|video)\//.test(file.type) ? file.type : guessMime(file.name);
   if (mime.startsWith('image/')) return 'image';
   if (mime.startsWith('video/')) return 'video';
   return null;
@@ -50,26 +57,39 @@ export class UnreadableFileError extends Error {
   override name = 'UnreadableFileError';
 }
 
-async function inspectImage(file: File): Promise<MediaFacts> {
+/** A picture to show for a file the browser itself cannot show. */
+type OnPreview = (preview: Blob) => void;
+
+async function inspectImage(file: File, onPreview?: OnPreview): Promise<MediaFacts> {
   const header = readImageHeader(
     new Uint8Array(await file.slice(0, IMAGE_HEADER_BYTES).arrayBuffer()),
   );
   let width = header?.width ?? null;
   let height = header?.height ?? null;
   if (!width || !height) {
-    // HEIC and AVIF keep their size where only a decoder finds it, and whether this
-    // browser has one decides whether the photo can be used here at all.
+    // HEIC and AVIF keep their size where only a decoder finds it, and whether there is
+    // one decides whether the photo can be used here at all.
     try {
       const bitmap = await createImageBitmap(file);
       width = bitmap.width;
       height = bitmap.height;
       bitmap.close();
     } catch {
-      throw new UnreadableFileError(
-        header?.mimeType === 'image/heic'
-          ? 'This browser cannot open HEIC photos. Export it as JPEG.'
-          : 'This is not an image this browser can open.',
-      );
+      if (!isHeic(header?.mimeType ?? '')) {
+        throw new UnreadableFileError('This is not an image this browser can open.');
+      }
+      try {
+        const opened = await runInWorker({ task: 'picture', file });
+        if (opened.type !== 'picture') throw new Error('No picture.');
+        ({ width, height } = opened);
+        onPreview?.(opened.preview);
+      } catch (error) {
+        throw new UnreadableFileError(
+          error instanceof UnsupportedConversionError
+            ? `This browser cannot open this HEIC photo. ${error.message} Export it as JPEG, or use Safari.`
+            : `${error instanceof Error ? error.message : 'This HEIC photo cannot be read.'} You can also export it as JPEG.`,
+        );
+      }
     }
   }
   return {
@@ -115,7 +135,15 @@ function playerDuration(file: File): Promise<number | null> {
 async function inspectVideo(file: File): Promise<MediaFacts> {
   const header = await readVideoHeader(blobReader(file), file.size);
   if (!header || !header.width || !header.height) {
-    throw new UnreadableFileError('This is not a video we can read. Use MP4, MOV or WebM.');
+    try {
+      const found = await runInWorker({ task: 'video', file });
+      if (found.type === 'video') return found.facts;
+    } catch {
+      // Not a container anything here knows.
+    }
+    throw new UnreadableFileError(
+      'This is not a video we can read. Use MP4, MOV, WebM, MKV or MPEG-TS.',
+    );
   }
   const { moovFirst, durationSec, ...details } = header;
   return {
@@ -128,7 +156,11 @@ async function inspectVideo(file: File): Promise<MediaFacts> {
 }
 
 /** What the file really is. Throws `UnreadableFileError` when it cannot be used. */
-export function inspectFile(file: File, kind: 'image' | 'video'): Promise<MediaFacts> {
+export function inspectFile(
+  file: File,
+  kind: 'image' | 'video',
+  onPreview?: OnPreview,
+): Promise<MediaFacts> {
   if (file.size === 0) return Promise.reject(new UnreadableFileError('This file is empty.'));
-  return kind === 'image' ? inspectImage(file) : inspectVideo(file);
+  return kind === 'image' ? inspectImage(file, onPreview) : inspectVideo(file);
 }

@@ -30,8 +30,8 @@ export interface MediaRule {
   /** MIME types the platform itself accepts, `image/*` style prefixes allowed. */
   mimeTypes: string[];
   /**
-   * Input formats the pipeline can convert into `mimeTypes`. Absent means only
-   * `mimeTypes` are accepted. A file listed here is converted, never rejected.
+   * Input formats the browser can convert into `mimeTypes`. Absent means only
+   * `mimeTypes` are accepted.
    */
   accepts?: string[];
   /** Hard per-file byte limit. */
@@ -170,7 +170,13 @@ const GB = 1024 * MB;
  * Videos the pipeline can turn into an MP4 when a platform does not take the file
  * as it is.
  */
-const CONVERTIBLE_VIDEO = ['video/mp4', 'video/quicktime', 'video/webm', 'video/x-matroska'];
+const CONVERTIBLE_VIDEO = [
+  'video/mp4',
+  'video/quicktime',
+  'video/webm',
+  'video/x-matroska',
+  'video/mp2t',
+];
 
 /**
  * Instagram's "Reel Specifications" and "Story Video Specifications" (IG User

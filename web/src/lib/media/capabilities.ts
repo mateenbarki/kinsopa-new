@@ -15,7 +15,13 @@ const DECODER_CODECS: Record<string, string> = {
   av1: 'av01.0.12M.08',
 };
 
-async function canDecode(codec: string): Promise<boolean> {
+/** Codecs a browser without them can still read, with a decoder that is loaded on demand. */
+const OPTIONAL_DECODERS = new Set(['hevc', 'prores']);
+
+/** H.264 profiles, best first, at a level that covers 4K: High, Main, Constrained Baseline. */
+const H264_PROFILES = ['avc1.640033', 'avc1.4d0033', 'avc1.42e033'];
+
+export async function canDecodeNatively(codec: string): Promise<boolean> {
   const name = DECODER_CODECS[codec];
   if (!name || typeof VideoDecoder === 'undefined') return false;
   try {
@@ -25,20 +31,26 @@ async function canDecode(codec: string): Promise<boolean> {
   }
 }
 
-async function canEncodeH264(profile: VideoProfile): Promise<boolean> {
-  if (typeof VideoEncoder === 'undefined') return false;
-  try {
-    const { supported } = await VideoEncoder.isConfigSupported({
-      codec: 'avc1.640033',
-      width: profile.width,
-      height: profile.height,
-      bitrate: profile.videoBitrate ?? 5_000_000,
-      framerate: profile.fps ?? 30,
-    });
-    return supported === true;
-  } catch {
-    return false;
+/** The H.264 profile this browser can encode these frames with, or null. */
+export async function h264Encoder(
+  profile: VideoProfile,
+): Promise<{ codec: string; fallback: boolean } | null> {
+  if (typeof VideoEncoder === 'undefined') return null;
+  for (const codec of H264_PROFILES) {
+    try {
+      const { supported } = await VideoEncoder.isConfigSupported({
+        codec,
+        width: profile.width,
+        height: profile.height,
+        bitrate: profile.videoBitrate ?? 5_000_000,
+        framerate: profile.fps ?? 30,
+      });
+      if (supported) return { codec, fallback: codec !== H264_PROFILES[0] };
+    } catch {
+      // This browser does not even know the profile.
+    }
   }
+  return null;
 }
 
 export async function detectCapabilities(
@@ -46,13 +58,15 @@ export async function detectCapabilities(
   facts: MediaFacts,
 ): Promise<LocalCapabilities> {
   const source = facts.videoCodec ?? '';
-  const [decodes, encodeH264] = await Promise.all([canDecode(source), canEncodeH264(profile)]);
+  const wasm = typeof WebAssembly !== 'undefined';
+  const [native, encoder] = await Promise.all([canDecodeNatively(source), h264Encoder(profile)]);
+  const decodes = native || (wasm && OPTIONAL_DECODERS.has(source));
   return {
     worker: typeof Worker !== 'undefined',
     decodeVideo: decodes ? [source] : [],
-    encodeH264,
+    encodeH264: encoder !== null,
     // The optional encoder covers browsers without a native one. It is WebAssembly,
     // and the sound still has to be decoded by the browser first.
-    encodeAac: typeof WebAssembly !== 'undefined' && typeof AudioDecoder !== 'undefined',
+    encodeAac: wasm && typeof AudioDecoder !== 'undefined',
   };
 }

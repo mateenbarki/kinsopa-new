@@ -104,11 +104,11 @@ export function destinationsOf(post: PostDTO, now = Date.now()): DestinationProg
 /** How far the files are: finished ones count whole, the current one by its measure. */
 function preparedShare(run: RunState): number | null {
   const conversions = run.files.filter((file) => file.needsConversion);
-  const current = conversions.find((file) => file.phase === 'converting');
+  const current = conversions.find((file) => file.phase === 'converting' || file.phase === 'fetching');
   if (!run.checked || (current && current.progress === null)) return null;
   if (conversions.length === 0) return null;
-  const done = conversions.filter((file) => !['waiting', 'converting'].includes(file.phase)).length;
-  return (done + (current?.progress ?? 0)) / conversions.length;
+  const done = conversions.filter((file) => !['waiting', 'fetching', 'converting'].includes(file.phase)).length;
+  return (done + (current?.phase === 'converting' ? (current.progress ?? 0) : 0)) / conversions.length;
 }
 
 function uploadedShare(run: RunState): number | null {
@@ -201,7 +201,8 @@ export function progressView(run: RunState | null, post: PostDTO | null): Progre
         : 'Uploading to secure storage…';
     }
     if (run?.stage === 'submitting') return 'Handing your post over…';
-    return run?.checked === false ? 'Checking your media…' : 'Preparing media…';
+    if (run?.files.some((file) => file.phase === 'fetching')) return 'Fetching your stored file…';
+    return run?.checked === false ? 'Checking your media…' : 'Converting on this device…';
   })();
 
   let value: number | null = null;

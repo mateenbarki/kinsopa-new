@@ -39,9 +39,10 @@ export function memoryMediaStore(): MemoryMediaStore {
       store.puts.push({ key: input.key, mime: input.mime, sizeBytes: input.sizeBytes });
     },
 
-    async getStream(key): Promise<Readable | null> {
+    async getStream(key, range): Promise<Readable | null> {
       const bytes = store.objects.get(key);
-      return bytes ? Readable.from(bytes) : null;
+      if (!bytes) return null;
+      return Readable.from(range ? bytes.subarray(range.start, range.end + 1) : bytes);
     },
 
     async downloadToFile(key, destination): Promise<boolean> {

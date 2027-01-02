@@ -1,15 +1,16 @@
 /**
  * Media routes.
  *
- * Two of them are signed-link endpoints with no session: the browser PUTs the
- * bytes of one part to `/v1/media/part`, and a provider GETs a rendered file
- * from `/v1/media/:assetId`. The signed, expiring token *is* the credential
+ * Three of them are signed-link endpoints with no session: the browser PUTs the
+ * bytes of one part to `/v1/media/part` and GETs a stored file from
+ * `/v1/media/:assetId`, and TikTok GETs a photo from `/v1/media/relay/…`. The signed, expiring token *is* the credential
  * there, so those routes never call `requireWorkspaceAccess`.
  */
 
 import { randomUUID } from 'node:crypto';
 import type { FastifyPluginAsync, FastifyRequest } from 'fastify';
 import { startUploadSchema } from '@kinsopa/shared';
+import { sendStoredFile } from '../media/send.js';
 import { requireWorkspaceAccess } from '../lib/access.js';
 import { badRequest, forbidden } from '../lib/errors.js';
 import {
@@ -19,12 +20,16 @@ import {
   deleteAsset,
   listAssets,
   mediaLimits,
-  mediaStreamFor,
   partSizeBytes,
   resumeUploadSession,
+  storedFile,
+  storedMediaFor,
 } from '../services/media.js';
 import { diagnosticEvent, runUploadStep } from '../media/diagnostics.js';
-import { encodePartToken, verifyMediaToken, verifyPartToken } from '../media/sign.js';
+import { encodePartToken, verifyMediaToken, verifyPartToken, verifyRelayToken } from '../media/sign.js';
+
+/** HEAD is named, because Fastify's own answer to it reports a length of zero. */
+const GET_AND_HEAD = ['GET', 'HEAD'];
 
 type ParserDone = (error: Error | null, body?: unknown) => void;
 
@@ -157,6 +162,13 @@ export const mediaRoutes: FastifyPluginAsync = async (app) => {
     return resumeUploadSession(workspace.id, mediaId);
   });
 
+  /** A stored file's details and a link to it, for a conversion in the browser. */
+  app.get('/v1/workspaces/:workspaceId/media/:mediaId/source', async (request) => {
+    const { workspace } = await requireWorkspaceAccess(request, 'post:write');
+    const { mediaId } = request.params as { mediaId: string };
+    return storedMediaFor(workspace.id, mediaId);
+  });
+
   app.get('/v1/workspaces/:workspaceId/media/limits', async (request) => {
     await requireWorkspaceAccess(request, 'post:read');
     return mediaLimits();
@@ -175,28 +187,43 @@ export const mediaRoutes: FastifyPluginAsync = async (app) => {
   });
 
   /**
-   * Signed file delivery for the composer's previews. No session: a valid,
-   * unexpired signature for this asset and variant is the whole authorisation.
-   * The bytes are streamed out of the media store, so the object itself stays
-   * private and the API never buffers a video.
-   *
-   * Platforms do not fetch from here: they get a presigned link from the store
-   * (see `publishUrlFor`), which keeps their download off the API.
+   * Signed file delivery for the app itself: previews, and stored files the browser is
+   * about to convert. No session: a valid, unexpired signature for this asset is the
+   * whole authorisation. The bytes are streamed out of the media store, so the object
+   * itself stays private and the API never buffers a video.
    */
-  app.get('/v1/media/:assetId', async (request, reply) => {
-    const { assetId } = request.params as { assetId: string };
-    const query = (request.query ?? {}) as Record<string, string | undefined>;
-    const variant = (query.variant ?? 'original').trim() || 'original';
-    const exp = Number(query.exp);
+  app.route({
+    method: GET_AND_HEAD,
+    url: '/v1/media/:assetId',
+    handler: async (request, reply) => {
+      const { assetId } = request.params as { assetId: string };
+      const query = (request.query ?? {}) as Record<string, string | undefined>;
+      const exp = Number(query.exp);
+      if (!verifyMediaToken({ assetId, variant: query.variant ?? '', exp, sig: query.sig ?? '' })) {
+        throw forbidden('That media link is invalid or has expired.');
+      }
+      return sendStoredFile(request, reply, await storedFile(assetId));
+    },
+  });
 
-    if (!verifyMediaToken({ assetId, variant, exp, sig: query.sig ?? '' })) {
-      throw forbidden('That media link is invalid or has expired.');
-    }
-
-    const file = await mediaStreamFor(assetId, variant);
-    reply.header('content-type', file.mime);
-    reply.header('content-length', file.sizeBytes);
-    reply.header('cache-control', 'private, max-age=300');
-    return reply.send(file.stream);
+  /**
+   * Photos for TikTok, on the API's own domain. TikTok's servers send no cookie and
+   * follow no redirect, so the signature is the authorisation and the bytes are streamed
+   * from the bucket. It covers the workspace and the file, and both are looked up again.
+   */
+  app.route({
+    method: GET_AND_HEAD,
+    url: '/v1/media/relay/:workspaceId/:assetId',
+    // One carousel is up to 35 photos, and every post comes from the same few addresses.
+    config: { rateLimit: { max: 1200, timeWindow: '1 minute' } },
+    handler: async (request, reply) => {
+      const { workspaceId, assetId } = request.params as { workspaceId: string; assetId: string };
+      const query = (request.query ?? {}) as Record<string, string | undefined>;
+      const exp = Number(query.exp);
+      if (!verifyRelayToken({ workspaceId, assetId, exp, sig: query.sig ?? '' })) {
+        throw forbidden('That media link is invalid or has expired.');
+      }
+      return sendStoredFile(request, reply, await storedFile(assetId, workspaceId));
+    },
   });
 };

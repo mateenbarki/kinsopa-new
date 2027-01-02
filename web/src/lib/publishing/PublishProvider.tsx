@@ -10,16 +10,19 @@ import {
   type ReactNode,
 } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
-import type { PostDTO } from '@kinsopa/shared';
+import type { PostDTO, StoredMediaDTO } from '@kinsopa/shared';
 import { PublishProgress } from '../../components/publish/PublishProgress';
 import { ApiClientError } from '../api';
 import { detectCapabilities } from '../media/capabilities';
 import { convertFile } from '../media/convert';
+import { inspectFile } from '../media/files';
 import { forgetOldLocalDrafts } from '../media/localDrafts';
+import { downloadStored } from '../media/stored';
 import { uploadFile } from '../media/upload';
 import { mediaLimitsQuery, postInFlight, useApi, usePost, usePosts } from '../queries';
 import { useWorkspaceState } from '../workspace';
 import { clearMarker, holdLock, isLockHeld, readMarker, writeMarker } from './marker';
+import { preparationFor } from './prepare';
 import { PublishRun, type PublishInput, type RunState } from './run';
 
 /**
@@ -124,6 +127,10 @@ export function PublishProvider({ children }: { children: ReactNode }) {
         detect: detectCapabilities,
         convert: convertFile,
         upload: uploadFile,
+        inspect: inspectFile,
+        stored: (assetId) =>
+          request<StoredMediaDTO>(`/v1/workspaces/${input.workspaceId}/media/${assetId}/source`),
+        download: downloadStored,
       });
       const lock = `kinsopa-publish-${Date.now()}-${Math.random().toString(36).slice(2)}`;
       const marker = { workspaceId: input.workspaceId, scheduled: input.scheduled, lock };
@@ -172,6 +179,18 @@ export function PublishProvider({ children }: { children: ReactNode }) {
     setExpanded(false);
   }, [run]);
 
+  const prepare = useCallback(
+    (from: PostDTO): boolean => {
+      const failed = from.variants.filter(
+        (target) => target.status === 'failed' || target.status === 'needs_review',
+      );
+      const input = preparationFor(from, failed);
+      if (input) start(input, () => undefined);
+      return input !== null;
+    },
+    [start],
+  );
+
   const minimise = useCallback(() => setExpanded(false), []);
   const expand = useCallback(() => setExpanded(true), []);
   const value = useMemo(() => ({ start }), [start]);
@@ -192,7 +211,7 @@ export function PublishProvider({ children }: { children: ReactNode }) {
         onDismiss={dismiss}
         onCancel={cancel}
         onRetry={() => void run?.start()}
-        onConvertOnServer={() => void run?.start({ convertOnServer: true })}
+        onPrepare={prepare}
       />
     </PublishContext.Provider>
   );

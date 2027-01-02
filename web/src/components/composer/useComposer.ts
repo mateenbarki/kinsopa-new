@@ -18,6 +18,7 @@ import {
 } from '@kinsopa/shared';
 import type { PublishPostPayload } from '../../lib/queries';
 import { inspectFile, kindForFile } from '../../lib/media/files';
+import { isHeic } from '../../lib/media/worker/drawImage';
 import { loadLocalDraft, type LocalDraftItem } from '../../lib/media/localDrafts';
 import { describeOutput, type MediaChoice, type PublishMedia } from '../../lib/publishing/run';
 import { browserTimeZone, todayInZone, zonedDateTimeToInstant } from '../../lib/schedule';
@@ -206,6 +207,28 @@ export function useComposer(input: ComposerInput) {
     [],
   );
 
+  const updateItem = useCallback((id: string, patch: Partial<ComposerMediaItem>) => {
+    setMedia((current) => current.map((item) => (item.id === id ? { ...item, ...patch } : item)));
+  }, []);
+
+  /** Reads what the file is. Nothing is sent anywhere. */
+  const inspect = useCallback(
+    async (id: string, file: File, kind: 'image' | 'video') => {
+      try {
+        const facts = await inspectFile(file, kind, (preview) =>
+          updateItem(id, { previewUrl: URL.createObjectURL(preview) }),
+        );
+        updateItem(id, { facts, status: 'ready', error: null });
+      } catch (error) {
+        updateItem(id, {
+          status: 'failed',
+          error: error instanceof Error ? error.message : 'This file could not be read.',
+        });
+      }
+    },
+    [updateItem],
+  );
+
   const draftId = draft?.id ?? null;
   const expectsLocalFiles = (draft?.localMedia.length ?? 0) > 0;
   useEffect(() => {
@@ -217,18 +240,27 @@ export function useComposer(input: ComposerInput) {
         setMissingFiles(draft?.localMedia ?? []);
         return;
       }
+      const local = new Map(
+        items.flatMap((item) =>
+          item.type === 'local' ? [[item, localItem(item.file, item.kind, item)] as const] : [],
+        ),
+      );
       setMedia((stored) =>
         items.flatMap((item) => {
-          if (item.type === 'local') return [localItem(item.file, item.kind, item)];
+          if (item.type === 'local') return [local.get(item)!];
           return stored.filter((entry) => entry.assetId === item.assetId);
         }),
       );
+      // The browser may need help to show these, as it did when they were added.
+      for (const item of local.values()) {
+        if (isHeic(item.facts.mimeType)) void inspect(item.id, item.file!, item.kind);
+      }
     });
     return () => {
       current = false;
     };
     // The draft is read once, when it opens: later refetches must not undo edits.
-  }, [draftId, expectsLocalFiles]);
+  }, [draftId, expectsLocalFiles, inspect]);
 
   const [tiktok, setTiktok] = useState<TikTokSettings>(() => {
     const stored = draft?.variants
@@ -324,25 +356,6 @@ export function useComposer(input: ComposerInput) {
       single: shape.media !== 'image',
     };
   }, [selectedAccounts, postType, shape.media]);
-
-  const updateItem = useCallback((id: string, patch: Partial<ComposerMediaItem>) => {
-    setMedia((current) => current.map((item) => (item.id === id ? { ...item, ...patch } : item)));
-  }, []);
-
-  /** Reads what the file is. Nothing is sent anywhere. */
-  const inspect = useCallback(
-    async (id: string, file: File, kind: 'image' | 'video') => {
-      try {
-        updateItem(id, { facts: await inspectFile(file, kind), status: 'ready', error: null });
-      } catch (error) {
-        updateItem(id, {
-          status: 'failed',
-          error: error instanceof Error ? error.message : 'This file could not be read.',
-        });
-      }
-    },
-    [updateItem],
-  );
 
   const addFiles = useCallback(
     (files: File[]) => {
@@ -563,7 +576,7 @@ export function useComposer(input: ComposerInput) {
       }),
     ),
     scheduled: schedule.enabled,
-    payload,
+    then: { kind: 'publish' as const, payload },
   });
 
   /**

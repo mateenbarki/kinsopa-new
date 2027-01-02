@@ -8,6 +8,7 @@ import { recordAudit } from '../services/audit.js';
 import {
   cancelPost,
   enqueuePublish,
+  replaceTargetMedia,
   retryTargets,
   saveTargets,
   setMediaFit,
@@ -29,6 +30,13 @@ const retrySchema = z.object({
 
 const fitSchema = z.object({
   fit: z.enum(['crop', 'pad']).nullable(),
+});
+
+const targetMediaSchema = z.object({
+  media: z
+    .array(z.object({ assetId: z.uuid(), fit: z.enum(['crop', 'pad']).nullable().optional() }))
+    .min(1)
+    .max(35),
 });
 
 export const publishRoutes: FastifyPluginAsync = async (app) => {
@@ -150,6 +158,18 @@ export const publishRoutes: FastifyPluginAsync = async (app) => {
         fit: body.fit,
       });
 
+      return { post: await getPost(workspace.id, postId) };
+    },
+  );
+
+  // Files a browser prepared from stored ones that the platform would have refused.
+  app.put(
+    '/v1/workspaces/:workspaceId/posts/:postId/targets/:variantId/media',
+    async (request) => {
+      const { workspace } = await requireWorkspaceAccess(request, 'post:write');
+      const { postId, variantId } = request.params as { postId: string; variantId: string };
+      const body = targetMediaSchema.parse(request.body ?? {});
+      await replaceTargetMedia({ workspaceId: workspace.id, postId, variantId, media: body.media });
       return { post: await getPost(workspace.id, postId) };
     },
   );

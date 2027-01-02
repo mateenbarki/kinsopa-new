@@ -1,10 +1,11 @@
 /**
  * Signed media links.
  *
- * Two kinds of token, both HMAC-SHA256 over the values they authorise, base64url
+ * Three kinds of token, all HMAC-SHA256 over the values they authorise, base64url
  * encoded and compared in constant time:
  *
  *   media token — `GET /v1/media/<assetId>?variant=..&exp=..&sig=..` (download)
+ *   relay token — `GET /v1/media/relay/<workspaceId>/<assetId>?exp=..&sig=..` (TikTok)
  *   part token  — `PUT /v1/media/part?assetId=..&part=..&exp=..&sig=..` (upload)
  *
  * The purpose string is part of the MAC, so a part token can never be replayed
@@ -22,6 +23,11 @@ import { ApiError, forbidden } from '../lib/errors.js';
 /** Links are short-lived: long enough for a provider to fetch, useless later. */
 export const DEFAULT_MEDIA_TTL_SECONDS = 15 * 60;
 const MAX_TTL_SECONDS = 24 * 60 * 60;
+/**
+ * TikTok gives up on a download an hour after it starts one, and may not start at once.
+ * A relay link never lives shorter than this, whatever the configured lifetime.
+ */
+const MIN_RELAY_TTL_SECONDS = 2 * 60 * 60;
 
 function signingKey(): Buffer {
   if (!mediaSigningKey) {
@@ -108,6 +114,33 @@ export function mediaPublicUrl(input: {
     sig,
   });
   return `${mediaPublicBase()}/v1/media/${input.assetId}?${query.toString()}`;
+}
+
+interface RelayClaims {
+  workspaceId: string;
+  assetId: string;
+  exp: number;
+}
+
+function signRelayToken(claims: RelayClaims): string {
+  return mac('relay', [claims.workspaceId, claims.assetId, claims.exp]);
+}
+
+export function verifyRelayToken(claims: RelayClaims & { sig: string }): boolean {
+  if (!claims.sig || !notExpired(claims.exp)) return false;
+  return constantTimeEquals(signRelayToken(claims), claims.sig);
+}
+
+/**
+ * The link TikTok fetches a photo from: on this API's own domain, which can be verified
+ * with TikTok, unlike the bucket's. Always API_PUBLIC_URL and never MEDIA_PUBLIC_BASE,
+ * which may be the web app's domain and a proxy.
+ */
+export function mediaRelayUrl(input: { workspaceId: string; assetId: string }): string {
+  const exp = secondsFromNow(Math.max(env.MEDIA_SIGNED_URL_TTL_SECONDS, MIN_RELAY_TTL_SECONDS));
+  const sig = signRelayToken({ ...input, exp });
+  const base = env.API_PUBLIC_URL.replace(/\/+$/, '');
+  return `${base}/v1/media/relay/${input.workspaceId}/${input.assetId}?exp=${exp}&sig=${sig}`;
 }
 
 /** A signed URL the browser PUTs one part of an upload to. */

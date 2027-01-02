@@ -8,9 +8,8 @@
  * - the lifecycle bookkeeping — one object shared by several destinations, kept
  *   until the last of them is done, deleted on expiry, retried when the bucket
  *   refuses a delete;
- * - preparing a file for a platform — a compatible upload is published as it is, a
- *   conversion is made once and reused, a different one gets its own object, and
- *   another workspace's asset is a 404.
+ * - handing a stored file to a platform — a compatible one as it is, one that would need
+ *   a conversion not at all, and another workspace's is a 404.
  */
 import { execFile } from 'node:child_process';
 import { mkdtemp, readFile, rm, stat } from 'node:fs/promises';
@@ -41,7 +40,6 @@ import {
   setMediaStore,
 } from '../src/media/storage.js';
 import {
-  holdObjectForJob,
   releaseJobObjects,
   sweepTempMedia,
 } from '../src/publish/media-lifecycle.js';
@@ -49,7 +47,7 @@ import {
   appendPart,
   completeUpload,
   createUploadSession,
-  renderAssetFor,
+  publishableAsset,
 } from '../src/services/media.js';
 import { encodePartToken, signPartToken } from '../src/media/sign.js';
 import { memoryMediaStore, type MemoryMediaStore } from './helpers/memory-media-store.js';
@@ -123,6 +121,32 @@ async function newPost(): Promise<{ postId: string; variantId: string }> {
     })
     .returning({ id: postVariants.id });
   return { postId: post!.id, variantId: variant!.id };
+}
+
+/** A temporary copy as earlier versions of the API left it, held by some jobs. */
+async function legacyCopy(
+  key: string,
+  input: { postId: string; holders: string[]; expiresAt?: Date },
+): Promise<void> {
+  store.objects.set(key, Buffer.from('bytes'));
+  const [object] = await db
+    .insert(mediaObjects)
+    .values({
+      workspaceId: state.workspaceId,
+      assetId: state.assetId,
+      postId: input.postId,
+      jobId: input.holders[0]!,
+      key,
+      profile: 'legacy',
+      mime: 'image/jpeg',
+      sizeBytes: 512,
+      state: 'stored',
+      expiresAt: input.expiresAt ?? new Date(Date.now() + 24 * 60 * 60_000),
+    })
+    .returning({ id: mediaObjects.id });
+  await db
+    .insert(mediaObjectRefs)
+    .values(input.holders.map((publishJobId) => ({ objectId: object!.id, publishJobId, state: 'held' as const })));
 }
 
 async function objectRow(key: string) {
@@ -330,155 +354,71 @@ describe('the R2 store', () => {
   });
 });
 
-describe('a file that already meets the requirements', () => {
-  it('is published as it was uploaded, for every destination, without a copy', async () => {
-    const post = await newPost();
-    const job = await createJob(post.postId, post.variantId, 'running');
+describe('handing a stored file to a platform', () => {
+  const ask = (assetId: string, platform: 'facebook' | 'instagram' | 'tiktok') =>
+    publishableAsset({
+      workspaceId: state.workspaceId,
+      assetId,
+      platform,
+      postType: 'image',
+      kind: 'image',
+      fit: null,
+    });
+
+  it('gives every destination the upload itself, through a link that outlives a slow download', async () => {
     const key = originalObjectKey(state.workspaceId, state.assetId);
-    const puts = store.puts.length;
-
     for (const platform of ['facebook', 'instagram'] as const) {
-      const media = await renderAssetFor({
-        workspaceId: state.workspaceId,
-        postId: post.postId,
-        jobId: job,
-        variantId: post.variantId,
-        assetId: state.assetId,
-        platform,
-        postType: 'image',
-        kind: 'image',
-        fit: null,
-      });
-      expect(media).toMatchObject({ key, profile: 'original', mime: 'image/jpeg', width: 1200 });
-      expect(media.url).toContain(key);
+      const media = await ask(state.assetId, platform);
+      expect(media).toMatchObject({ key, mime: 'image/jpeg', width: 1200 });
+      expect(media.url).toContain(`r2.example/${key}`);
     }
-    expect(store.puts).toHaveLength(puts);
-  });
-});
-
-describe('temporary media lifecycle', () => {
-  it('uploads one object per conversion and reuses it across destinations', async () => {
-    const post = await newPost();
-    const jobA = await createJob(post.postId, post.variantId, 'running');
-    const jobB = await createJob(post.postId, post.variantId, 'queued');
-
-    const facebook = await renderAssetFor({
-      workspaceId: state.workspaceId,
-      postId: post.postId,
-      jobId: jobA,
-      variantId: post.variantId,
-      assetId: state.webpAssetId,
-      platform: 'facebook',
-      postType: 'image',
-      kind: 'image',
-      fit: null,
-    });
-    const instagram = await renderAssetFor({
-      workspaceId: state.workspaceId,
-      postId: post.postId,
-      jobId: jobB,
-      variantId: post.variantId,
-      assetId: state.webpAssetId,
-      platform: 'instagram',
-      postType: 'image',
-      kind: 'image',
-      fit: null,
-    });
-
-    // Facebook and Instagram want the same JPEG: one render, one object, one upload.
-    expect(instagram.key).toBe(facebook.key);
-    expect(store.puts.filter((put) => put.key === facebook.key)).toHaveLength(1);
-
-    const row = await objectRow(facebook.key);
-    expect(row.state).toBe('stored');
-    expect(row.workspaceId).toBe(state.workspaceId);
-    expect(row.postId).toBe(post.postId);
-    // The object is organised by workspace and by the job that produced it.
-    expect(row.key).toContain(`tmp/workspaces/${state.workspaceId}/jobs/${jobA}/`);
-
-    const refs = await db
-      .select()
-      .from(mediaObjectRefs)
-      .where(eq(mediaObjectRefs.objectId, row.id));
-    expect(refs).toHaveLength(2);
-    expect(refs.map((ref) => ref.state)).toEqual(['held', 'held']);
-
-    // The provider gets a presigned link that outlives a slow download.
-    expect(facebook.url).toContain('r2.example');
+    expect(store.puts).toHaveLength(0);
     expect(store.presigns.at(-1)!.ttl).toBe(env.MEDIA_SIGNED_URL_TTL_SECONDS);
     expect(env.MEDIA_SIGNED_URL_TTL_SECONDS).toBeGreaterThanOrEqual(3600);
   });
 
-  it('gives a different platform requirement its own object', async () => {
-    const post = await newPost();
-    const job = await createJob(post.postId, post.variantId, 'succeeded');
-    const story = await renderAssetFor({
-      workspaceId: state.workspaceId,
-      postId: post.postId,
-      jobId: job,
-      variantId: post.variantId,
-      assetId: state.webpAssetId,
-      platform: 'instagram',
-      postType: 'story',
-      kind: 'image',
-      fit: null,
+  it('refuses a file the platform would not take, and makes nothing of it', async () => {
+    const before = store.objects.size;
+    await expect(ask(state.webpAssetId, 'instagram')).rejects.toMatchObject({
+      statusCode: 422,
+      code: 'preparation_required',
+      message: expect.stringContaining('on your device'),
     });
-
-    // A 9:16 story is not the feed JPEG, so it is rendered and stored separately.
-    expect(story.profile).toContain('1080x1920-pad');
-    expect(store.puts.filter((put) => put.key === story.key)).toHaveLength(1);
-    await releaseJobObjects(job);
+    expect(store.puts).toHaveLength(0);
+    expect(store.objects.size).toBe(before);
+    expect((await ask(state.webpAssetId, 'tiktok').catch((error) => error)).code).toBe('preparation_required');
   });
 
+  it("does not find another workspace's file", async () => {
+    await expect(ask(state.otherAssetId, 'facebook')).rejects.toMatchObject({ statusCode: 404 });
+  });
+});
+
+describe('copies earlier versions left behind', () => {
   it('keeps the object while another destination still needs it', async () => {
     const post = await newPost();
     const jobA = await createJob(post.postId, post.variantId, 'succeeded');
     const jobB = await createJob(post.postId, post.variantId, 'queued');
-    const hold = {
-      workspaceId: state.workspaceId,
-      assetId: state.assetId,
-      postId: post.postId,
-      variantId: post.variantId,
-      platform: 'facebook' as const,
-      key: `tmp/workspaces/${state.workspaceId}/jobs/${jobA}/${state.assetId}/shared.jpg`,
-      profile: 'shared',
-      mime: 'image/jpeg',
-      sizeBytes: 1024,
-    };
-    store.objects.set(hold.key, Buffer.from('bytes'));
-    await holdObjectForJob({ ...hold, jobId: jobA, fresh: true });
-    await holdObjectForJob({ ...hold, jobId: jobB });
+    const key = `tmp/workspaces/${state.workspaceId}/jobs/${jobA}/${state.assetId}/shared.jpg`;
+    await legacyCopy(key, { postId: post.postId, holders: [jobA, jobB] });
 
     // One destination finished; the other has not started and will reuse the file.
     await releaseJobObjects(jobA);
-    expect(store.objects.has(hold.key)).toBe(true);
-    expect((await objectRow(hold.key)).state).toBe('stored');
+    expect(store.objects.has(key)).toBe(true);
+    expect((await objectRow(key)).state).toBe('stored');
 
     await db.update(publishJobs).set({ status: 'succeeded' }).where(eq(publishJobs.id, jobB));
     await releaseJobObjects(jobB);
 
-    expect(store.objects.has(hold.key)).toBe(false);
-    expect((await objectRow(hold.key)).state).toBe('deleted');
+    expect(store.objects.has(key)).toBe(false);
+    expect((await objectRow(key)).state).toBe('deleted');
   });
 
   it('retries a failed deletion instead of losing the object', async () => {
     const post = await newPost();
     const job = await createJob(post.postId, post.variantId, 'failed');
     const key = `tmp/workspaces/${state.workspaceId}/jobs/${job}/${state.assetId}/retry.jpg`;
-    store.objects.set(key, Buffer.from('bytes'));
-    await holdObjectForJob({
-      workspaceId: state.workspaceId,
-      assetId: state.assetId,
-      postId: post.postId,
-      jobId: job,
-      variantId: post.variantId,
-      platform: 'facebook',
-      key,
-      profile: 'retry',
-      mime: 'image/jpeg',
-      sizeBytes: 512,
-      fresh: true,
-    });
+    await legacyCopy(key, { postId: post.postId, holders: [job] });
 
     store.failDeletes = true;
     await releaseJobObjects(job);
@@ -507,55 +447,17 @@ describe('temporary media lifecycle', () => {
     const post = await newPost();
     const job = await createJob(post.postId, post.variantId, 'running');
     const key = `tmp/workspaces/${state.workspaceId}/jobs/${job}/${state.assetId}/stuck.jpg`;
-    store.objects.set(key, Buffer.from('bytes'));
-    await holdObjectForJob({
-      workspaceId: state.workspaceId,
-      assetId: state.assetId,
-      postId: post.postId,
-      jobId: job,
-      variantId: post.variantId,
-      platform: 'facebook',
-      key,
-      profile: 'stuck',
-      mime: 'image/jpeg',
-      sizeBytes: 512,
-      fresh: true,
-    });
-
     // The provider never confirmed and the window closed: Cloudflare would have
     // removed the object at this age anyway, so the bookkeeping follows.
-    await db
-      .update(mediaObjects)
-      .set({ expiresAt: new Date(Date.now() - 1000) })
-      .where(eq(mediaObjects.id, (await objectRow(key)).id));
+    await legacyCopy(key, {
+      postId: post.postId,
+      holders: [job],
+      expiresAt: new Date(Date.now() - 1000),
+    });
 
     await sweepTempMedia(undefined, 20);
     expect(store.objects.has(key)).toBe(false);
     expect((await objectRow(key)).state).toBe('deleted');
-  });
-
-  it("refuses another workspace's asset", async () => {
-    const post = await newPost();
-    const job = await createJob(post.postId, post.variantId, 'running');
-    await expect(
-      renderAssetFor({
-        workspaceId: state.workspaceId,
-        postId: post.postId,
-        jobId: job,
-        variantId: post.variantId,
-        assetId: state.otherAssetId,
-        platform: 'facebook',
-        postType: 'image',
-        kind: 'image',
-        fit: null,
-      }),
-    ).rejects.toThrow(/Media not found/);
-
-    const objects = await db
-      .select()
-      .from(mediaObjects)
-      .where(eq(mediaObjects.workspaceId, state.workspaceId));
-    expect(objects.every((row) => row.workspaceId === state.workspaceId)).toBe(true);
   });
 });
 

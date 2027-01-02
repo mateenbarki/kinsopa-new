@@ -10,21 +10,21 @@ import {
   BufferTarget,
   Conversion,
   Input,
-  MATROSKA,
-  MP4,
   Mp4OutputFormat,
   Output,
-  QTFF,
   Quality,
   StreamTarget,
-  WEBM,
   canEncodeAudio,
   type ConversionOptions,
   type StreamTargetChunk,
+  type VideoSample,
 } from 'mediabunny';
-import { readVideoHeader, type VideoProfile } from '@kinsopa/shared';
+import { readVideoHeader, type MediaFacts, type VideoProfile } from '@kinsopa/shared';
+import { h264Encoder } from '../capabilities';
 import { blobReader } from '../files';
-import { TEMP_DIRECTORY } from '../tempFiles';
+import { temporaryDirectory } from '../tempFiles';
+import { loadDecoders } from './decoders';
+import { INPUT_FORMATS } from './formats';
 import { UnsupportedConversionError } from './messages';
 import { moveIndexFirst } from './moveIndex';
 
@@ -48,9 +48,7 @@ interface Destination {
 
 async function temporaryFile(name: string): Promise<Destination | null> {
   try {
-    const root = await navigator.storage.getDirectory();
-    const directory = await root.getDirectoryHandle(TEMP_DIRECTORY, { create: true });
-    const handle = await directory.getFileHandle(name, { create: true });
+    const handle = await (await temporaryDirectory()).getFileHandle(name, { create: true });
     const access = await (handle as WorkerFileHandle).createSyncAccessHandle();
     const writable = new WritableStream<StreamTargetChunk>({
       write: ({ data, position }) => {
@@ -89,8 +87,23 @@ async function enableAac(channels: number): Promise<void> {
   registerAacEncoder();
 }
 
-function optionsFor(profile: VideoProfile, sourceChannels: number | null) {
-  const video: ConversionOptions['video'] = (_track, position) => {
+/**
+ * Draws a frame in ordinary colour. H.264 as platforms take it has no HDR, and an encoder
+ * that is handed an HDR frame as it is washes it out or labels it wrongly. Drawing it lets
+ * the browser map its brightness instead.
+ */
+function inStandardRange({ width, height }: VideoProfile) {
+  const canvas = new OffscreenCanvas(width, height);
+  const context = canvas.getContext('2d', { alpha: false, colorSpace: 'srgb' })!;
+  return (sample: VideoSample) => {
+    sample.draw(context, 0, 0, width, height);
+    return canvas;
+  };
+}
+
+async function optionsFor(profile: VideoProfile, sourceChannels: number | null) {
+  const encoder = profile.video === 'h264' ? await h264Encoder(profile) : null;
+  const video: ConversionOptions['video'] = async (track, position) => {
     // Cover art and second angles are not what the user is posting.
     if (position > 1) return { discard: true };
     if (profile.video === 'copy') return {};
@@ -104,6 +117,9 @@ function optionsFor(profile: VideoProfile, sourceChannels: number | null) {
       // Players that ignore rotation metadata would show the video sideways.
       allowTransformationMetadata: false,
       ...(profile.fps ? { frameRate: profile.fps } : {}),
+      // The library's own choice of H.264 profile, unless this browser lacks that one.
+      ...(encoder?.fallback ? { fullCodecString: encoder.codec } : {}),
+      ...((await track.hasHighDynamicRange()) ? { process: inStandardRange(profile) } : {}),
     };
   };
   const channels = Math.min(sourceChannels ?? 2, 2);
@@ -123,18 +139,19 @@ function optionsFor(profile: VideoProfile, sourceChannels: number | null) {
 
 export async function convertVideo(input: {
   file: File;
+  facts: MediaFacts;
   profile: VideoProfile;
-  audioChannels: number | null;
   tempName: string;
   onProgress: (value: number) => void;
 }): Promise<Blob> {
-  const { file, profile } = input;
+  const { file, facts, profile } = input;
+  await loadDecoders(facts, profile);
   const source = new Input({
     source: new BlobSource(file),
-    formats: [MP4, QTFF, WEBM, MATROSKA],
+    formats: INPUT_FORMATS,
   });
   const destination = (await temporaryFile(input.tempName)) ?? memory(file.size);
-  const { video, audio, channels } = optionsFor(profile, input.audioChannels);
+  const { video, audio, channels } = await optionsFor(profile, facts.audioChannels ?? null);
   if (profile.audio === 'aac') await enableAac(channels);
 
   // Writing the index last keeps memory flat; it is moved to the front afterwards.
@@ -154,8 +171,11 @@ export async function convertVideo(input: {
   );
   if (!conversion.isValid || lost.length > 0) {
     await output.cancel();
+    const [track] = lost;
     throw new UnsupportedConversionError(
-      `This browser cannot convert this video (${lost[0]?.reason.replaceAll('_', ' ') ?? 'no usable tracks'}).`,
+      track
+        ? `This browser cannot read or write its ${track.track.type} (${track.reason.replaceAll('_', ' ')}).`
+        : 'This browser found nothing in it that it can convert.',
     );
   }
   conversion.onProgress = input.onProgress;

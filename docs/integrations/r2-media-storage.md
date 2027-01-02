@@ -1,7 +1,6 @@
 # Cloudflare R2 media storage
 
-Publishing media — the user's original upload and the per-shape renders providers download —
-lives in one **private** R2 bucket. This page is the setup checklist and the reference for what
+Publishing media — the files users upload, already in the form the platforms take — lives in one **private** R2 bucket. This page is the setup checklist and the reference for what
 the code expects.
 
 ---
@@ -18,11 +17,11 @@ Key layout:
 
 ```
 media/workspaces/<workspaceId>/assets/<assetId>/original          the user's upload
-tmp/workspaces/<workspaceId>/jobs/<jobId>/<assetId>/<shape>.<ext>  a platform render
+tmp/…                                                             copies of earlier versions, diagnostics
 ```
 
-`media/` holds uploaded files and is emptied by the application as soon as no post needs them
-(see [media-relay.md](./media-relay.md#5-cleanup)). `tmp/` holds publishing copies and is covered by the lifecycle rule below.
+`media/` holds uploaded files. The application removes those no post needs any more once automatic
+cleanup is switched on (see [media-relay.md](./media-relay.md#5-cleanup)). `tmp/` is covered by the lifecycle rule below.
 
 ## 2. Lifecycle rule (required)
 
@@ -67,21 +66,15 @@ That yields the access key id and secret. The account id is on the R2 overview p
 | `R2_DELETE_MAX_ATTEMPTS` | no | default `8` |
 | `MEDIA_RETENTION_HOURS` | no | default `720`: an upload no post ever used |
 | `MEDIA_FAILED_RETENTION_HOURS` | no | default `168`: files of a failed post, kept for a retry |
-| `SERVER_RENDER_MAX_MB`, `SERVER_RENDER_MAX_SECONDS`, `SERVER_RENDER_MAX_EDGE` | no | limits of the server-side video conversion, default `250`, `600`, `1920` |
+| `MEDIA_CLEANUP_ENABLED` | no | default `0`: `1` lets the API delete files no post needs any more |
 | `ADMIN_USER_IDS` | no | Clerk user ids allowed to run the administrator check; empty means nobody |
-| `MEDIA_TMP_DIR` | no | scratch space only (the copy ffprobe reads, ffmpeg output), default `/tmp/kinsopa-media` |
+| `MEDIA_TMP_DIR` | no | scratch space only (the copy ffprobe reads, the copy sent to a platform that takes bytes), default `/tmp/kinsopa-media` |
 
 Credentials belong in the API's secret store only, never in a file in the repository.
 
-The API image also needs `ffmpeg` and `ffprobe`: the upload's `complete` step runs `ffprobe` on the
-downloaded object and publishing renders with `ffmpeg`. `api/Dockerfile` installs them in its
-runtime stage (`apk add --no-cache ffmpeg`) and fails the build unless `command -v ffmpeg` and
-`command -v ffprobe` both succeed there. The API resolves each binary to an absolute path — asking
-`command -v` first and falling back to `/usr/bin`, `/usr/local/bin`, `/bin`, … so an overridden
-`PATH` does not look like a missing package. At startup it logs `media tools ready` with both paths
-and versions, or an error naming the missing binary and the `PATH`; `GET /healthz` reports the same
-result as `mediaTools.ffmpeg` and `mediaTools.ffprobe` (`available`, `version`, `path`). `path: null`
-means the binary is not in the image; `available: false` with a path means it will not run.
+The API image also needs `ffprobe`, which the upload's `complete` step runs on the downloaded object.
+It contains no `ffmpeg`: nothing is converted on the server. `api/Dockerfile` checks both at build
+time, and `GET /healthz` reports `mediaTools.ffprobe`; see `DEPLOY.md`.
 
 ### Browser upload CORS
 
@@ -105,21 +98,19 @@ writable data volume fails outright (`EACCES: permission denied, mkdir '/data'`)
   The upload id and the part ETags live on the `media_assets` row, so a retried part or a
   restarted API resumes the same upload. An abandoned session is aborted
   (`AbortMultipartUpload`) by the sweep, so its parts do not linger.
-- **Renders** (only for a file the browser could not convert): one `PutObject` per object, streamed from scratch space with `ContentLength` and
-  `Cache-Control: private, no-store`. A row says `ready` only once its object exists.
 - **Download by a provider**: a presigned `GetObject` URL, generated locally (no API call, no
-  Class A operation), valid for the whole download window.
-- **Download by us**: only when a render has to be produced (one streamed `GetObject` per new
-  shape) or an adapter uploads bytes itself. A cached render costs no read at all.
+  Class A operation), valid for the whole download window. TikTok photos are the exception: they are streamed through the
+  API, because TikTok only accepts a verified domain.
+- **Download by us**: to check an upload, when an adapter sends the bytes itself, for previews and for
+  the TikTok relay.
 - **Delete**: `DeleteObject`, idempotent — R2 answers 204 for a key that is already gone, which
   is what makes a retried cleanup safe.
 - **Monitoring**: `GET /healthz` reports the store in use plus Class A / Class B operation counts
   and uploaded bytes since the process started. Cloudflare's dashboard remains the authority for
   storage size and billing.
 
-Cost shape, deliberately: one upload per shape rather than per destination, presigning instead
-of proxying provider downloads through the API, cached renders reused across destinations and
-posts, and deletion as soon as the last destination is done.
+Cost shape, deliberately: one upload per distinct file rather than per destination, and presigning
+instead of proxying provider downloads through the API wherever the platform allows it.
 
 ### Requests per upload
 
@@ -132,7 +123,7 @@ posts, and deletion as soon as the last destination is done.
 | failure only | `AbortMultipartUpload` or `DeleteObject` | free | 1 |
 
 A file of up to 8 MB therefore costs 3 Class A requests and 1 Class B. An upload makes no
-`PutObject` (renders do) and no `HeadObject`. The SDK sends a request up to 3 times when the
+`PutObject` and no `HeadObject`. The SDK sends a request up to 3 times when the
 failure is temporary (network, 429, 5xx), never for a refusal such as `AccessDenied`.
 
 ### Diagnostic log
@@ -200,6 +191,7 @@ Northflank console and the Cloudflare dashboard, by hand.
    start, which applies `api/drizzle/0003_*.sql` and `0004_*.sql`), then check
    `GET https://api.kinsopa.com/healthz`: `media.backend` must read `r2`.
 4. Publish one image post and confirm in the Cloudflare dashboard that the object appears under
-   `media/…` and disappears once the last destination is done.
+   `media/…`. It disappears after publishing only once `MEDIA_CLEANUP_ENABLED=1`; read the dry run
+   first (`DEPLOY.md`).
 5. Nothing else: no CORS rule (the bucket is never called from a browser), no public domain, no
    queue, no extra service.

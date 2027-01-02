@@ -3,8 +3,13 @@
  *
  * Nothing leaves the device before this starts, and nothing is uploaded before every
  * file is ready. In order: work out what each destination needs, convert only that,
- * upload the finished files, then save the post and queue its jobs. From there the
- * server carries on by itself and the page may be closed.
+ * check the result, upload the finished files, then save the post and queue its jobs.
+ * From there the server carries on by itself and the page may be closed.
+ *
+ * Every conversion happens on this device. The server has no way to convert anything, so
+ * a file this browser cannot prepare stops the run with an explanation: it is never
+ * uploaded in the hope that somebody else can use it. A file that is already stored and
+ * needs a conversion is fetched, converted here and stored again beside the original.
  *
  * What has been achieved is kept on the run. Starting it again after a failure reuses
  * finished conversions, continues half-finished uploads and never creates the post
@@ -15,8 +20,8 @@
 import {
   PLATFORM_CAPABILITIES,
   localSupport,
+  planMedia,
   planPublish,
-  serverSupport,
   type LocalCapabilities,
   type MediaFacts,
   type MediaLimitsDTO,
@@ -24,10 +29,12 @@ import {
   type PlatformKey,
   type PostDTO,
   type PostTypeKey,
+  type StoredMediaDTO,
   type VideoProfile,
 } from '@kinsopa/shared';
 import { ApiClientError } from '../api';
 import type { ConvertInput, ConvertedFile } from '../media/convert';
+import type { downloadStored, StoredDownload } from '../media/stored';
 import { UnsupportedConversionError } from '../media/worker/messages';
 import { isAbort, type ApiRequest, type UploadTicket, type uploadFile } from '../media/upload';
 import type { PublishPostPayload } from '../queries';
@@ -40,7 +47,7 @@ export type PublishMedia = {
   fit: 'crop' | 'pad' | null;
 } & (
   | { source: 'local'; file: File; facts: MediaFacts }
-  /** Already stored: used as it is and never uploaded again. */
+  /** Already stored: used as it is unless an account's platform would refuse it. */
   | { source: 'asset'; choiceFor: (accountId: string) => MediaChoice }
 );
 
@@ -52,8 +59,22 @@ export interface PublishInput {
   accounts: { id: string; platform: PlatformKey }[];
   media: PublishMedia[];
   scheduled: boolean;
-  /** The request body, once every account's files are known. */
-  payload: (media: Record<string, MediaChoice[]>) => PublishPostPayload;
+  /** What happens once every account's files are stored. */
+  then:
+    | {
+        kind: 'publish';
+        /** The request body, once every account's files are known. */
+        payload: (media: Record<string, MediaChoice[]>) => PublishPostPayload;
+      }
+    /** The post exists and keeps its text and its time: only its files are replaced. */
+    | {
+        kind: 'prepare';
+        postId: string;
+        /** Account → its target in the post. */
+        targets: Record<string, string>;
+        /** Targets to send again afterwards, because they had already failed. */
+        retry: string[];
+      };
 }
 
 export interface PublishDependencies {
@@ -62,10 +83,16 @@ export interface PublishDependencies {
   detect: (profile: VideoProfile, facts: MediaFacts) => Promise<LocalCapabilities>;
   convert: (input: ConvertInput) => Promise<ConvertedFile>;
   upload: typeof uploadFile;
+  /** Reads what a finished file really is, as the server will. */
+  inspect: (file: File, kind: 'image' | 'video') => Promise<MediaFacts>;
+  stored: (assetId: string) => Promise<StoredMediaDTO>;
+  download: typeof downloadStored;
 }
 
 export type FilePhase =
   | 'waiting'
+  /** A stored file on its way back to this device. */
+  | 'fetching'
   | 'converting'
   | 'ready'
   | 'uploading'
@@ -91,10 +118,10 @@ export type RunStage = 'preparing' | 'uploading' | 'submitting' | 'registered' |
 export interface RunFailure {
   message: string;
   /**
-   * `retry`: the same again may work. `server`: this browser cannot convert a file,
-   * but Kinsopa's server can if the user agrees. `none`: the post has to change.
+   * `retry`: the same again may work. `none`: the post, the file or the browser has to
+   * change first.
    */
-  action: 'retry' | 'server' | 'none';
+  action: 'retry' | 'none';
 }
 
 export interface RunState {
@@ -107,11 +134,27 @@ export interface RunState {
   postId: string | null;
 }
 
+/** One file, and the accounts that get it or something made from it. */
+interface Source {
+  fileName: string;
+  kind: 'image' | 'video';
+  fit: 'crop' | 'pad' | null;
+  facts: MediaFacts;
+  /** Which of the post's files it is. */
+  position: number;
+  accounts: PublishInput['accounts'];
+  /** On this device already, or stored and only fetched when it has to be converted. */
+  from: { file: File } | { assetId: string; url: string };
+}
+
 interface WorkItem {
   output: PlannedOutput;
-  media: Extract<PublishMedia, { source: 'local' }>;
+  source: Source;
   file: RunFile;
 }
+
+/** Why a file cannot be prepared on this device, and what to do about it. */
+class CannotPrepareError extends Error {}
 
 /** "Instagram", "Instagram and TikTok". */
 function platformNames(platforms: PlatformKey[]): string {
@@ -147,10 +190,12 @@ export class PublishRun {
   private controller = new AbortController();
   private active: Promise<void> | null = null;
   private readonly converted = new Map<string, ConvertedFile>();
+  private readonly downloads = new Map<string, StoredDownload>();
   private readonly tickets = new Map<string, UploadTicket>();
-  /** Files the user agreed to have converted on the server. */
-  private readonly onServer = new Set<number>();
-  private pendingServer: number[] = [];
+  /** What the server found in an uploaded original, where that is more than we knew. */
+  private readonly corrected = new Map<number, MediaFacts>();
+  /** The server's own limit, asked for when a run starts. */
+  private uploadLimit: number | null = null;
   /** True when the draft exists only because this run made it. */
   private createdPost = false;
 
@@ -176,17 +221,16 @@ export class PublishRun {
   };
 
   /** Runs, or after a failure continues. Resolves when it stops for any reason. */
-  start(options: { convertOnServer?: boolean } = {}): Promise<void> {
+  start(): Promise<void> {
     if (this.active || this.state.stage === 'registered' || this.state.stage === 'cancelled') {
       return this.active ?? Promise.resolve();
     }
-    if (options.convertOnServer) for (const index of this.pendingServer) this.onServer.add(index);
-    this.pendingServer = [];
     this.update({ failure: null, stage: 'preparing' });
     this.active = this.work()
       .catch((error: unknown) => {
         if (isAbort(error)) return;
-        this.fail(messageOf(error, 'Something went wrong. Try again.'), 'retry');
+        const action = error instanceof CannotPrepareError ? 'none' : 'retry';
+        this.fail(messageOf(error, 'Something went wrong. Try again.'), action);
       })
       .finally(() => {
         this.active = null;
@@ -206,7 +250,7 @@ export class PublishRun {
     this.update({ stage: 'cancelled', failure: null });
     this.controller.abort();
     await this.active;
-    await this.freeConversions();
+    await this.freeFiles();
 
     const { request } = this.use;
     const base = `/v1/workspaces/${this.input.workspaceId}`;
@@ -238,172 +282,226 @@ export class PublishRun {
   }
 
   private async work(): Promise<void> {
-    const items = await this.plan();
+    if (this.input.media.length > 0) {
+      this.uploadLimit = (await this.use.limits()).maxUploadBytes;
+      this.controller.signal.throwIfAborted();
+    }
+    const sources = await this.sources();
+    let items = this.plan(sources);
     if (!items) return;
-    if (!(await this.prepare(items))) return;
-    this.update({ stage: 'uploading' });
-    for (const item of items) await this.upload(item);
+    // The server reads an original more closely than this page does. When it finds that the
+    // original will not do after all, it is converted like any other.
+    for (;;) {
+      await this.everythingIsPossible(items);
+      await this.prepare(items);
+      this.update({ stage: 'uploading' });
+      let changed = false;
+      for (const item of items) changed = (await this.upload(item)) || changed;
+      if (!changed) break;
+      this.update({ stage: 'preparing' });
+      items = this.plan(sources);
+      if (!items) return;
+    }
     this.update({ stage: 'submitting' });
     await this.submit(items);
-    await this.freeConversions();
+    if (this.state.stage === 'registered') await this.freeFiles();
   }
 
   // ── Preparing ─────────────────────────────────────────────────────────────
 
+  /**
+   * Every different file of the post. A stored post can hold another version of a file for
+   * each account, so one position can have several.
+   */
+  private async sources(): Promise<Source[]> {
+    const { media, accounts } = this.input;
+    const sources: Source[] = [];
+    for (const [position, entry] of media.entries()) {
+      const { fileName, kind } = entry;
+      if (entry.source === 'local') {
+        const { fit, facts, file } = entry;
+        sources.push({ fileName, kind, fit, facts, position, accounts, from: { file } });
+        continue;
+      }
+      const versions = new Map<string, { choice: MediaChoice; accounts: typeof accounts }>();
+      for (const account of accounts) {
+        const choice = entry.choiceFor(account.id);
+        const key = `${choice.assetId}:${choice.fit}`;
+        const known = versions.get(key)?.accounts ?? [];
+        versions.set(key, { choice, accounts: [...known, account] });
+      }
+      for (const { choice, accounts: some } of versions.values()) {
+        const { facts, url } = await this.use.stored(choice.assetId);
+        this.controller.signal.throwIfAborted();
+        const from = { assetId: choice.assetId, url };
+        sources.push({ fileName, kind, fit: choice.fit, facts, position, accounts: some, from });
+      }
+    }
+    return sources;
+  }
+
   /** The files to end up with. Null when the run cannot go on as it is. */
-  private async plan(): Promise<WorkItem[] | null> {
-    const { media, accounts, postType } = this.input;
-    const local = media.filter((item) => item.source === 'local');
-    if (local.length === 0) {
-      this.update({ checked: true });
-      return [];
-    }
-
-    const limits = await this.use.limits();
-    this.controller.signal.throwIfAborted();
-    const plan = planPublish({
-      media: local.map((item) => ({ ...item.facts, fit: item.fit })),
-      destinations: accounts,
-      postType,
-      uploadLimitBytes: limits.maxUploadBytes,
-    });
-    const refused = plan.blocked[0];
-    if (refused) {
-      this.fail(
-        `${local[refused.sourceIndex]!.fileName} cannot be prepared for ${platformNames([refused.destination.platform])}.`,
-        'none',
-      );
-      return null;
-    }
-
-    // A file the server converts is uploaded once, as it is, for everyone.
-    const outputs = new Map<string, PlannedOutput>();
-    for (const output of plan.outputs) {
-      const given = this.onServer.has(output.sourceIndex);
-      const key = given ? `${output.sourceIndex}:original` : output.key;
-      const known = outputs.get(key);
-      outputs.set(key, {
-        ...output,
-        key,
-        profile: given ? null : output.profile,
-        destinations: [...(known?.destinations ?? []), ...output.destinations],
+  private plan(sources: Source[]): WorkItem[] | null {
+    const { postType } = this.input;
+    const items: WorkItem[] = [];
+    for (const [index, source] of sources.entries()) {
+      const facts = { ...source.facts, ...this.corrected.get(index), fit: source.fit };
+      const plan = planPublish({
+        media: [facts],
+        destinations: source.accounts,
+        postType,
+        uploadLimitBytes: this.uploadLimit,
       });
+      const refused = plan.blocked[0];
+      if (refused) {
+        this.fail(
+          `${source.fileName} cannot be prepared for ${platformNames([refused.destination.platform])}.`,
+          'none',
+        );
+        return null;
+      }
+      for (const planned of plan.outputs) {
+        const output = { ...planned, sourceIndex: index, key: `${index}${planned.key.slice(1)}` };
+        items.push({ output, source: { ...source, facts }, file: this.fileFor(output, source) });
+      }
     }
-
-    const items = [...outputs.values()].map((output): WorkItem => {
-      const source = local[output.sourceIndex]!;
-      const before = this.state.files.find((file) => file.key === output.key);
-      const ready = this.converted.get(output.key);
-      const uploaded = this.tickets.get(output.key)?.done ?? false;
-      const sizeBytes = output.profile ? (ready?.blob.size ?? 0) : source.file.size;
-      return {
-        output,
-        media: source,
-        file: {
-          key: output.key,
-          fileName: source.fileName,
-          kind: source.kind,
-          note: this.onServer.has(output.sourceIndex)
-            ? 'Original file, converted by Kinsopa’s server'
-            : describeOutput(output),
-          needsConversion: output.profile !== null,
-          phase: uploaded ? 'uploaded' : output.profile && !ready ? 'waiting' : 'ready',
-          progress: null,
-          sizeBytes,
-          sentBytes: uploaded ? sizeBytes : (before?.sentBytes ?? 0),
-        },
-      };
+    // A stored file that is used as it is has nothing to show.
+    this.update({
+      checked: true,
+      files: items
+        .filter(({ output, source }) => output.profile || 'file' in source.from)
+        .map((item) => item.file),
     });
-    this.update({ checked: true, files: items.map((item) => item.file) });
-    return (await this.everythingIsPossible(items, limits)) ? items : null;
+    return items;
+  }
+
+  private fileFor(output: PlannedOutput, source: Source): RunFile {
+    const before = this.state.files.find((file) => file.key === output.key);
+    const ready = this.converted.get(output.key);
+    const uploaded = this.tickets.get(output.key)?.done ?? false;
+    const sizeBytes = output.profile ? (ready?.blob.size ?? 0) : source.facts.sizeBytes;
+    return {
+      key: output.key,
+      fileName: source.fileName,
+      kind: source.kind,
+      note: describeOutput(output),
+      needsConversion: output.profile !== null,
+      phase: uploaded ? 'uploaded' : output.profile && !ready ? 'waiting' : 'ready',
+      progress: null,
+      sizeBytes,
+      sentBytes: uploaded ? sizeBytes : (before?.sentBytes ?? 0),
+    };
   }
 
   /** Asks before starting, so nobody waits for one file to learn another cannot work. */
-  private async everythingIsPossible(items: WorkItem[], limits: MediaLimitsDTO): Promise<boolean> {
-    for (const { output, media } of items) {
-      const { profile } = output;
-      if (profile?.kind !== 'video' || this.converted.has(output.key)) continue;
-      // Copying streams needs no codec; the question is only worth asking otherwise.
-      const capabilities = await this.use.detect(profile, media.facts);
-      const support = localSupport(profile, media.facts, capabilities);
-      if (!support.supported) {
-        this.offerServer({ output, media }, support.reason, limits);
-        return false;
-      }
-    }
-    return true;
-  }
-
-  private offerServer(
-    { output, media }: Pick<WorkItem, 'output' | 'media'>,
-    reason: string,
-    limits: MediaLimitsDTO,
-  ): void {
-    const where = platformNames(output.reasons.map((entry) => entry.platform));
-    const server: ReturnType<typeof serverSupport> =
-      media.file.size > limits.maxUploadBytes
-        ? { supported: false, reason: 'The original is too large to upload.' }
-        : serverSupport(output.profile!, media.facts, limits.serverRender);
-    const intro = `${media.fileName} has to be converted for ${where}. ${reason}`;
-    if (server.supported) {
-      this.pendingServer = [output.sourceIndex];
-      this.fail(`${intro} Kinsopa’s server can convert it instead, which takes longer.`, 'server');
-    } else {
-      this.fail(
-        `${intro} ${server.reason} Use Chrome, Edge or Safari on a computer, or export the file in the format the platform takes.`,
-        'none',
-      );
-    }
-  }
-
-  private async prepare(items: WorkItem[]): Promise<boolean> {
+  private async everythingIsPossible(items: WorkItem[]): Promise<void> {
     for (const item of items) {
-      const { output, media } = item;
-      if (!output.profile || this.converted.has(output.key)) continue;
-      this.updateFile(output.key, { phase: 'converting', progress: null });
+      const { profile } = item.output;
+      if (profile?.kind !== 'video' || this.converted.has(item.output.key)) continue;
+      const capabilities = await this.use.detect(profile, item.source.facts);
+      const support = localSupport(profile, item.source.facts, capabilities);
+      if (!support.supported) throw this.cannotPrepare(item, support.reason);
+    }
+  }
+
+  private cannotPrepare({ output, source }: WorkItem, reason: string): CannotPrepareError {
+    const where = platformNames(output.reasons.map((entry) => entry.platform));
+    const instead =
+      source.kind === 'video'
+        ? 'Use an up-to-date Chrome, Edge or Safari on a computer, or export the video as an H.264 MP4 with AAC sound and add that.'
+        : 'Use an up-to-date Chrome, Edge or Safari on a computer, or export the picture as JPEG and add that.';
+    return new CannotPrepareError(
+      `${source.fileName} has to be converted for ${where}, and this browser cannot do it. ${reason} Nothing was uploaded. ${instead}`,
+    );
+  }
+
+  private async prepare(items: WorkItem[]): Promise<void> {
+    for (const item of items) {
+      const { output, source } = item;
+      const { profile, key } = output;
+      if (!profile || this.converted.has(key)) continue;
       try {
+        const file = await this.fileOf(item);
+        this.updateFile(key, { phase: 'converting', progress: null });
         const result = await this.use.convert({
-          file: media.file,
-          facts: media.facts,
-          profile: output.profile,
+          file,
+          facts: source.facts,
+          profile,
           signal: this.controller.signal,
-          onProgress: (progress) => this.updateFile(output.key, { progress }),
+          onProgress: (progress) => this.updateFile(key, { progress }),
         });
-        this.converted.set(output.key, result);
-        this.updateFile(output.key, {
-          phase: 'ready',
-          progress: 1,
-          sizeBytes: result.blob.size,
-        });
-      } catch (error) {
-        this.updateFile(output.key, { phase: 'waiting', progress: null });
-        if (isAbort(error)) throw error;
-        if (error instanceof UnsupportedConversionError) {
-          this.offerServer(item, error.message, await this.use.limits());
-          return false;
+        try {
+          await this.check(item, result.blob);
+        } catch (error) {
+          await result.dispose();
+          throw error;
         }
+        this.converted.set(key, result);
+        this.updateFile(key, { phase: 'ready', progress: 1, sizeBytes: result.blob.size });
+      } catch (error) {
+        this.updateFile(key, { phase: 'waiting', progress: null });
+        if (isAbort(error)) throw error;
+        if (error instanceof UnsupportedConversionError) throw this.cannotPrepare(item, error.message);
         throw new Error(
-          `${media.fileName} could not be converted. ${messageOf(error, '')}`.trim(),
+          `${source.fileName} could not be converted. ${messageOf(error, '')}`.trim(),
           { cause: error },
         );
       }
     }
-    return true;
+  }
+
+  /** The file to convert, fetched from storage first when it is not on this device. */
+  private async fileOf({ output, source }: WorkItem): Promise<File> {
+    if ('file' in source.from) return source.from.file;
+    const { assetId, url } = source.from;
+    const known = this.downloads.get(assetId);
+    if (known) return known.file;
+    this.updateFile(output.key, { phase: 'fetching', progress: 0 });
+    const { sizeBytes, mimeType } = source.facts;
+    const download = await this.use.download({
+      url,
+      fileName: source.fileName,
+      mimeType,
+      sizeBytes,
+      signal: this.controller.signal,
+      onProgress: (received) => this.updateFile(output.key, { progress: received / sizeBytes }),
+    });
+    this.downloads.set(assetId, download);
+    return download.file;
+  }
+
+  /**
+   * A conversion that reports success is still read back and compared with what every
+   * destination asks for, before a byte of it is uploaded.
+   */
+  private async check({ output, source }: WorkItem, blob: Blob): Promise<void> {
+    const file = new File([blob], source.fileName, { type: output.profile!.mime });
+    const facts = await this.use.inspect(file, source.kind);
+    for (const { platform } of output.destinations) {
+      const { postType } = this.input;
+      const uploadLimitBytes = this.uploadLimit;
+      if (planMedia({ facts, platform, postType, uploadLimitBytes }).action !== 'original') {
+        throw new Error(`The result is not what ${platformNames([platform])} takes.`);
+      }
+    }
   }
 
   // ── Uploading ─────────────────────────────────────────────────────────────
 
-  private async upload({ output, media }: WorkItem): Promise<void> {
-    const ticket = this.tickets.get(output.key) ?? { assetId: null, done: false };
-    this.tickets.set(output.key, ticket);
-    if (ticket.done) return;
+  /** True when the server found an original to be unfit, so that it has to be converted. */
+  private async upload({ output, source }: WorkItem): Promise<boolean> {
+    const { key, profile } = output;
+    if (!profile && !('file' in source.from)) return false;
+    const ticket = this.tickets.get(key) ?? { assetId: null, done: false };
+    this.tickets.set(key, ticket);
+    if (ticket.done) return false;
 
-    const file = this.converted.get(output.key)?.blob ?? media.file;
-    const mimeType = output.profile?.mime ?? media.facts.mimeType;
-    const fileName = output.profile
-      ? `${media.fileName.replace(/\.[^.]*$/, '')}${EXTENSIONS[mimeType] ?? ''}`
-      : media.fileName;
-    this.updateFile(output.key, { phase: 'uploading', sizeBytes: file.size });
+    const file = this.converted.get(key)?.blob ?? (source.from as { file: File }).file;
+    const mimeType = profile?.mime ?? source.facts.mimeType;
+    const fileName = profile
+      ? `${source.fileName.replace(/\.[^.]*$/, '')}${EXTENSIONS[mimeType] ?? ''}`
+      : source.fileName;
+    this.updateFile(key, { phase: 'uploading', sizeBytes: file.size });
     try {
       await this.use.upload({
         request: this.use.request,
@@ -411,20 +509,39 @@ export class PublishRun {
         file,
         fileName,
         mimeType,
-        kind: media.kind,
+        kind: source.kind,
         ticket,
         signal: this.controller.signal,
         onProgress: (sentBytes) =>
-          this.updateFile(output.key, {
+          this.updateFile(key, {
             sentBytes,
             phase: sentBytes >= file.size ? 'checking' : 'uploading',
           }),
       });
+      if (!profile && source.kind === 'video' && (await this.isUnfit({ output, source }, ticket))) return true;
     } catch (error) {
-      this.updateFile(output.key, { phase: 'ready' });
+      this.updateFile(key, { phase: 'ready' });
       throw error;
     }
-    this.updateFile(output.key, { phase: 'uploaded', sentBytes: file.size });
+    this.updateFile(key, { phase: 'uploaded', sentBytes: file.size });
+    return false;
+  }
+
+  private async isUnfit(
+    { output, source: { fit } }: Pick<WorkItem, 'output' | 'source'>,
+    ticket: UploadTicket,
+  ): Promise<boolean> {
+    const { facts } = await this.use.stored(ticket.assetId!);
+    const { postType } = this.input;
+    const fits = output.destinations.every(
+      ({ platform }) => planMedia({ facts: { ...facts, fit }, platform, postType }).action === 'original',
+    );
+    if (fits || this.corrected.has(output.sourceIndex)) return false;
+    this.corrected.set(output.sourceIndex, facts);
+    this.tickets.delete(output.key);
+    const path = `/v1/workspaces/${this.input.workspaceId}/media/${ticket.assetId}`;
+    await this.use.request(path, { method: 'DELETE' }).catch(() => undefined);
+    return true;
   }
 
   // ── Handing over ──────────────────────────────────────────────────────────
@@ -433,30 +550,51 @@ export class PublishRun {
     const { media, accounts } = this.input;
     return Object.fromEntries(
       accounts.map((account) => {
-        let localIndex = -1;
-        const choices = media.map((entry): MediaChoice => {
-          if (entry.source === 'asset') return entry.choiceFor(account.id);
-          localIndex += 1;
+        const choices = media.map((_, position): MediaChoice => {
           const item = items.find(
-            ({ output }) =>
-              output.sourceIndex === localIndex &&
+            ({ output, source }) =>
+              source.position === position &&
               output.destinations.some((destination) => destination.id === account.id),
           );
+          if (item && !item.output.profile && 'assetId' in item.source.from) {
+            return { assetId: item.source.from.assetId, fit: item.source.fit };
+          }
           const assetId = item && this.tickets.get(item.output.key)?.assetId;
           if (!assetId) throw new Error('A file is missing for one of the accounts.');
           // A converted file already has its crop or padding.
-          return { assetId, fit: item.output.profile ? null : entry.fit };
+          return { assetId, fit: item.output.profile ? null : item.source.fit };
         });
         return [account.id, choices];
       }),
     );
   }
 
-  private async submit(items: WorkItem[]): Promise<void> {
+  private submit(items: WorkItem[]): Promise<void> {
+    const files = this.assignments(items);
+    const { then } = this.input;
+    return then.kind === 'publish' ? this.publish(then.payload(files)) : this.replace(then, files);
+  }
+
+  /** Puts the prepared files into the post that was waiting for them. */
+  private async replace(
+    { postId, targets, retry }: Extract<PublishInput['then'], { kind: 'prepare' }>,
+    files: Record<string, MediaChoice[]>,
+  ): Promise<void> {
+    const { request } = this.use;
+    const base = `/v1/workspaces/${this.input.workspaceId}/posts/${postId}`;
+    for (const [accountId, targetId] of Object.entries(targets)) {
+      const body = { media: files[accountId] };
+      await request(`${base}/targets/${targetId}/media`, { method: 'PUT', body });
+    }
+    if (retry.length > 0) {
+      await request(`${base}/retry`, { method: 'POST', body: { variantIds: retry } });
+    }
+    this.update({ postId, stage: 'registered' });
+  }
+
+  private async publish(body: PublishPostPayload): Promise<void> {
     const { request } = this.use;
     const base = `/v1/workspaces/${this.input.workspaceId}/posts`;
-    const body = this.input.payload(this.assignments(items));
-
     if (!this.state.postId) {
       const { post } = await request<{ post: PostDTO }>(base, { method: 'POST', body });
       this.createdPost = true;
@@ -487,7 +625,11 @@ export class PublishRun {
     }
   }
 
-  private async freeConversions(): Promise<void> {
+  private async freeFiles(): Promise<void> {
+    for (const [key, download] of this.downloads) {
+      this.downloads.delete(key);
+      await download.dispose();
+    }
     for (const [key, file] of this.converted) {
       this.converted.delete(key);
       await file.dispose();

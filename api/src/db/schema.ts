@@ -338,8 +338,8 @@ export const postVariants = pgTable(
 
 /**
  * A file the user uploaded, as the pipeline found it. `storageKey` is the
- * original as uploaded; processed copies live in `media_renders` keyed by the
- * render profile, so one upload is converted once per platform shape.
+ * file exactly as it was uploaded. What a platform needs is prepared in the browser, and
+ * every prepared version is an asset of its own.
  */
 export const mediaAssets = pgTable(
   'media_assets',
@@ -371,7 +371,10 @@ export const mediaAssets = pgTable(
   ],
 );
 
-/** A processed copy of an asset for one render profile (e.g. `instagram:image:feed`). */
+/**
+ * Copies that earlier versions of the API converted. Nothing is added any more: the
+ * browser converts, and what it makes is an asset of its own.
+ */
 export const mediaRenders = pgTable(
   'media_renders',
   {

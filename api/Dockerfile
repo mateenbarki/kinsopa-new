@@ -30,24 +30,22 @@ ARG BUILD_REVISION=unknown
 LABEL org.opencontainers.image.revision=${BUILD_REVISION}
 ENV BUILD_REVISION=${BUILD_REVISION}
 
-# The binaries are looked up by name first, so /usr/bin must be on PATH. The base
+# ffprobe is looked up by name first, so /usr/bin must be on PATH. The base
 # image already sets this; it is stated here so a later base-image change cannot
 # silently drop it. The API also falls back to absolute paths when PATH is
 # overridden at run time.
 ENV PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 
-# ffmpeg inspects and renders uploaded media, and the same package ships ffprobe.
-# Both are installed in the runtime stage — the stage that actually serves
-# requests, not only during the build — and asserted here, so an image that
-# cannot find them fails the build instead of deploying and failing on the first
-# upload. The `command -v` lines print the resolved paths into the build log.
+# The API checks every upload with ffprobe and never converts media: that happens on
+# the user's device. Alpine only ships ffprobe together with ffmpeg, so ffmpeg is deleted
+# in the same layer and is not in the image at all. Both facts are asserted here, in the
+# stage that serves requests, so an image that cannot inspect uploads, or could convert
+# them, fails the build.
 RUN apk add --no-cache ffmpeg \
-  && command -v ffmpeg \
-  && command -v ffprobe \
-  && test -x /usr/bin/ffmpeg \
+  && rm -f /usr/bin/ffmpeg /usr/bin/qt-faststart \
   && test -x /usr/bin/ffprobe \
-  && ffmpeg -version | head -n 1 \
-  && ffprobe -version | head -n 1
+  && ffprobe -version | head -n 1 \
+  && ! command -v ffmpeg
 
 RUN addgroup -S kinsopa && adduser -S kinsopa -G kinsopa
 
@@ -65,12 +63,9 @@ USER kinsopa
 WORKDIR /app/api
 
 # Checked again as the user the server actually runs as: the install above ran as
-# root, and an image whose binaries only work for root would otherwise deploy and
-# fail on the first upload with "ffprobe is not installed".
-RUN command -v ffmpeg \
-  && command -v ffprobe \
-  && ffmpeg -version >/dev/null \
-  && ffprobe -version >/dev/null
+# root, and an image whose binary only works for root would otherwise deploy and fail on
+# the first upload with "ffprobe is not installed".
+RUN command -v ffprobe && ffprobe -version >/dev/null
 
 EXPOSE 8787
 

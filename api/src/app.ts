@@ -153,39 +153,20 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
   await app.register(oauthRoutes);
   await app.register(invitationRoutes);
 
-  // ffmpeg and ffprobe are OS packages, not npm dependencies: an image that
-  // forgot them boots fine and only fails on the first upload. Report them once
-  // at startup — which build is running, the path each binary was found at, its
-  // version, and the PATH the process actually got — and expose the same result
-  // on /healthz. `path: null` means the binary is not in the image at all;
-  // `available: false` with a path means it is there but cannot run.
-  const mediaTools = await refreshMediaTools();
-  const missingMediaTools = (['ffmpeg', 'ffprobe'] as const).filter(
-    (tool) => !mediaTools[tool].available,
-  );
-  if (missingMediaTools.length === 0) {
-    app.log.info(
-      {
-        build: env.BUILD_REVISION,
-        execPath: process.execPath,
-        ffmpeg: mediaTools.ffmpeg,
-        ffprobe: mediaTools.ffprobe,
-        path: process.env.PATH ?? '',
-      },
-      'media tools ready',
-    );
-  } else {
-    app.log.error(
-      {
-        build: env.BUILD_REVISION,
-        execPath: process.execPath,
-        missing: missingMediaTools,
-        mediaTools,
-        path: process.env.PATH ?? '',
-      },
-      `${missingMediaTools.join(' and ')} not found or not runnable: uploads cannot be inspected or rendered.`,
-    );
-  }
+  // ffprobe is an OS package, not an npm dependency: an image that forgot it boots fine
+  // and only fails on the first upload. Report it once at startup — which build is
+  // running, where the binary was found, its version, and the PATH the process actually
+  // got — and expose the same result on /healthz. `path: null` means it is not in the
+  // image at all; `available: false` with a path means it is there but cannot run.
+  const { ffprobe } = await refreshMediaTools();
+  const runtime = {
+    build: env.BUILD_REVISION,
+    execPath: process.execPath,
+    ffprobe,
+    path: process.env.PATH ?? '',
+  };
+  if (ffprobe.available) app.log.info(runtime, 'media tools ready');
+  else app.log.error(runtime, 'ffprobe not found or not runnable: uploads cannot be checked.');
 
   // Media storage is the one integration whose absence stops uploads entirely, so
   // it is stated once, plainly, at startup.

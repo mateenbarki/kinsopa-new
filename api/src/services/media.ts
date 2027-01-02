@@ -9,10 +9,9 @@
  * client's `content-type` — and the row is marked ready with real dimensions.
  * The scratch copy is deleted immediately; the bucket stays the only copy.
  *
- * Publishing hands a platform the uploaded file itself whenever the shared planner
- * says it qualifies, which is the normal case: the browser prepared it. Only a file
- * that still needs a conversion is rendered here, once per result, and cached in
- * `media_renders` so destinations that need the same file share it.
+ * A platform is always given the uploaded file itself. Converting is the browser's job,
+ * without exception: this module only checks, with ffprobe, that a stored file is
+ * something the platform takes, and refuses to publish it when it is not.
  *
  * Nothing here holds a whole video in memory: a part is the bounded Buffer the
  * route already received, and everything else streams.
@@ -22,23 +21,22 @@ import { rm, stat } from 'node:fs/promises';
 import path from 'node:path';
 import type { Readable } from 'node:stream';
 import { randomUUID } from 'node:crypto';
-import { and, desc, eq, inArray, lt, sql } from 'drizzle-orm';
+import { and, desc, eq, inArray, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import {
+  PLATFORM_CAPABILITIES,
   planMedia,
-  profileKey,
-  serverSupport,
   type MediaAssetDTO,
   type MediaFacts,
   type MediaLimitsDTO,
   type PlatformKey,
   type PostTypeKey,
-  type ServerRenderLimits,
+  type StoredMediaDTO,
   type UploadSessionDTO,
 } from '@kinsopa/shared';
 import { db } from '../db/client.js';
 import { env } from '../env.js';
-import { mediaAssets, mediaRenders } from '../db/schema.js';
+import { mediaAssets } from '../db/schema.js';
 import { ApiError, badRequest, conflict, notFound } from '../lib/errors.js';
 import {
   describeUpload,
@@ -47,46 +45,38 @@ import {
   safeExtension,
   setPhase,
 } from '../media/diagnostics.js';
-import { createScratchDir, extensionForMime } from '../media/paths.js';
+import { createScratchDir } from '../media/paths.js';
 import {
   assertProbeMatchesDeclaration,
   probeMedia,
   type ProbeDetails,
   type ProbeResult,
 } from '../media/probe.js';
-import { renderImage, renderVideo } from '../media/process.js';
 import { classifyR2Error, isPermanentR2Error } from '../media/r2-errors.js';
-import { mediaPublicUrl, partUploadUrl, requirePartToken } from '../media/sign.js';
+import { mediaPublicUrl, mediaRelayUrl, partUploadUrl, requirePartToken } from '../media/sign.js';
 import {
   countClassA,
   countClassB,
   mediaStore,
   originalObjectKey,
   publishingMediaStore,
-  renderObjectKey,
+  type ByteRange,
   type MultipartPart,
 } from '../media/storage.js';
-import { assetInUse, assetReferenced, releaseAssets } from '../publish/asset-retention.js';
+import { releaseAssets } from '../publish/asset-retention.js';
 import {
   deleteQueuedObjects,
-  holdObjectForJob,
   queueAssetObjects,
-  tempObjectUsable,
   type QueuedObject,
 } from '../publish/media-lifecycle.js';
 
 const MB = 1024 * 1024;
 /** How long a browser may keep uploading the parts of one session. */
 const UPLOAD_SESSION_HOURS = 6;
-/** Abandoned uploads are swept after a day. */
-const ABANDONED_UPLOAD_HOURS = 24;
-/** Assets one sweep removes at most, so a backlog cannot stall publishing. */
-const SWEEP_BATCH = 50;
 const MAX_PARTS = 4096;
 const DEFAULT_LIST_LIMIT = 40;
 
 export type MediaAssetRow = typeof mediaAssets.$inferSelect;
-export type MediaRenderRow = typeof mediaRenders.$inferSelect;
 
 export type MediaKind = 'image' | 'video';
 
@@ -106,29 +96,28 @@ export function maxUploadBytes(): number {
   return env.MAX_UPLOAD_MB * MB;
 }
 
-export const serverRenderLimits = (): ServerRenderLimits => ({
-  maxBytes: env.SERVER_RENDER_MAX_MB * MB,
-  maxDurationSec: env.SERVER_RENDER_MAX_SECONDS,
-  maxEdge: env.SERVER_RENDER_MAX_EDGE,
-});
-
 /** What the browser needs to know before it prepares a file. */
 export function mediaLimits(): MediaLimitsDTO {
-  return { maxUploadBytes: maxUploadBytes(), serverRender: serverRenderLimits() };
+  return { maxUploadBytes: maxUploadBytes() };
 }
 
-export interface RenderedAsset {
+/** One stored file, checked for one platform. */
+export interface PublishableAsset {
   /** The object key in the media store. */
   key: string;
+  /** What the platform downloads from, when it does not take the bytes directly. */
   url: string;
   mime: string;
   width: number | null;
   height: number | null;
   durationSec: number | null;
   sizeBytes: number;
-  /** `original` when the upload itself is published. */
-  profile: string;
 }
+
+/** How long a browser has to start downloading a stored file it is going to convert. */
+const SOURCE_LINK_SECONDS = 60 * 60;
+/** Stored files the sweep reads again at most, so it stays short. */
+const INSPECT_BATCH = 10;
 
 function formatBytes(bytes: number): string {
   if (bytes >= MB) {
@@ -609,7 +598,7 @@ export async function getAssetRow(
  * Gives up an upload that never became a file. False when the bucket did not take
  * the abort, in which case the row must stay so the sweep can ask again.
  */
-async function discardUpload(row: MediaAssetRow): Promise<boolean> {
+export async function discardUpload(row: MediaAssetRow): Promise<boolean> {
   const state = uploadStateOf(row);
   try {
     if (state.uploadId && !state.assembled) {
@@ -648,52 +637,43 @@ export async function deleteAsset(workspaceId: string, assetId: string): Promise
   }
 }
 
-/** The stored object behind one asset: the original, or one of its renders. */
-async function mediaObjectFor(
-  assetId: string,
-  variant: string,
-): Promise<{ key: string; mime: string; sizeBytes: number }> {
-  if (variant === 'original') {
-    const row = await loadAsset(assetId);
-    if (row.status !== 'ready') throw notFound('That media file is not available.');
-    return { key: row.storageKey, mime: row.mime, sizeBytes: row.sizeBytes };
+/** What a signed link opens: the stored file, and everything a response needs to say about it. */
+export interface StoredFile {
+  mime: string;
+  sizeBytes: number;
+  /** Starts the download. Not called for a request that only asks for the headers. */
+  open: (range?: ByteRange) => Promise<Readable>;
+}
+
+/** The file behind a signed link. With a workspace, only that workspace's file is found. */
+export async function storedFile(assetId: string, workspaceId?: string): Promise<StoredFile> {
+  const row = workspaceId ? await getAssetRow(workspaceId, assetId) : await loadAsset(assetId);
+  if (row.status !== 'ready') throw notFound('That media file is not available.');
+  return {
+    mime: row.mime,
+    sizeBytes: row.sizeBytes,
+    open: async (range) => {
+      const stream = await mediaStore().getStream(row.storageKey, range);
+      if (!stream) throw notFound('That media file is not available.');
+      countClassB();
+      return stream;
+    },
+  };
+}
+
+/**
+ * The link a platform downloads. Cloudflare serves the object itself under a presigned
+ * URL that lives for `MEDIA_SIGNED_URL_TTL_SECONDS`, because a platform may fetch a
+ * file long after the publish call returned.
+ *
+ * TikTok is the exception: it only fetches photos from a domain its app has verified,
+ * and nobody but Cloudflare can verify the bucket's. Its photos go through this API.
+ */
+async function publishUrlFor(row: MediaAssetRow, platform: PlatformKey): Promise<string> {
+  if (platform === 'tiktok' && row.kind === 'image') {
+    return mediaRelayUrl({ workspaceId: row.workspaceId, assetId: row.id });
   }
-
-  const rows = await db
-    .select()
-    .from(mediaRenders)
-    .where(and(eq(mediaRenders.assetId, assetId), eq(mediaRenders.profile, variant)))
-    .limit(1);
-  const render = rows[0];
-  if (!render) throw notFound('That media file is not available.');
-  return { key: render.storageKey, mime: render.mime, sizeBytes: render.sizeBytes };
-}
-
-/**
- * The bytes behind a signed link, streamed out of the store. `variant` is
- * `original` or a render profile key; anything else is a 404, so a guessed
- * profile cannot probe the store.
- */
-export async function mediaStreamFor(
-  assetId: string,
-  variant: string,
-): Promise<{ stream: Readable; mime: string; sizeBytes: number }> {
-  const object = await mediaObjectFor(assetId, variant);
-  const stream = await mediaStore().getStream(object.key);
-  if (!stream) throw notFound('That media file is not available.');
-  countClassB();
-  return { stream, mime: object.mime, sizeBytes: object.sizeBytes };
-}
-
-/**
- * The link a platform downloads. With R2 the object is served by Cloudflare under
- * a presigned URL that lives for `MEDIA_SIGNED_URL_TTL_SECONDS` — six hours by
- * default, because a provider may fetch a video long after the publish call
- * returned. There is no local stand-in: a server without a bucket reports that
- * publishing cannot run, rather than handing out a link to its own disk.
- */
-async function publishUrlFor(input: { key: string }): Promise<string> {
-  return publishingMediaStore().presignGet(input.key, env.MEDIA_SIGNED_URL_TTL_SECONDS);
+  return publishingMediaStore().presignGet(row.storageKey, env.MEDIA_SIGNED_URL_TTL_SECONDS);
 }
 
 /**
@@ -722,33 +702,49 @@ async function withDetails(row: MediaAssetRow): Promise<MediaAssetRow> {
 }
 
 /**
- * The file to publish to one platform, with a signed link the provider can fetch.
- *
- * Normally that is the upload itself: the planner is asked again here, on what
- * ffprobe read from the stored file, and says it qualifies. It stays in the bucket
- * for as long as this job or any other needs it (`asset-retention.ts`).
- *
- * Otherwise the file is converted here, as the exception. The cache key is the
- * conversion, not the platform, so destinations that need the same file share one
- * object, and it is held for the publishing job that asked for it.
+ * A stored file as the browser needs it to convert it there: what ffprobe found in it
+ * and a link to download it. This is how a file that was uploaded before the browser
+ * prepared everything gets ready for a platform.
  */
-export async function renderAssetFor(input: {
+export async function storedMediaFor(
+  workspaceId: string,
+  assetId: string,
+): Promise<StoredMediaDTO> {
+  const row = await getAssetRow(workspaceId, assetId);
+  if (row.status !== 'ready') throw notFound('That media file is not available.');
+  return {
+    assetId,
+    fileName: row.fileName,
+    facts: factsOfAsset(await withDetails(row)),
+    url: mediaPublicUrl({ assetId, variant: 'original', ttlSeconds: SOURCE_LINK_SECONDS }),
+  };
+}
+
+/** Why a stored file cannot go to a platform as it is, in words that follow its name. */
+export function preparationMessage(platform: PlatformKey, reasons: { message: string }[]): string {
+  const name = PLATFORM_CAPABILITIES[platform].shortLabel;
+  const why = reasons.map((reason) => reason.message).join(', ');
+  return `This file has to be converted first: ${name} ${why}. Kinsopa converts files on your device, so open this post and prepare its files there.`;
+}
+
+/**
+ * The stored file for one platform, with a signed link the platform can fetch.
+ *
+ * The browser prepared it, but what a browser says is not proof: the planner is asked
+ * again here, on what ffprobe read from the stored bytes. A file that would still need
+ * a conversion is refused. It is never converted here.
+ */
+export async function publishableAsset(input: {
   workspaceId: string;
-  postId: string;
-  jobId: string;
-  variantId: string;
   assetId: string;
   platform: PlatformKey;
   postType: PostTypeKey;
   kind: MediaKind;
   fit: 'crop' | 'pad' | null;
-}): Promise<RenderedAsset> {
-  // The destination is checked before anything is downloaded or rendered: with
-  // no bucket there is nowhere to put the object, and no local copy is made.
+}): Promise<PublishableAsset> {
   publishingMediaStore();
 
-  const stored = await loadAsset(input.assetId);
-  if (stored.workspaceId !== input.workspaceId) throw notFound('Media not found.');
+  const stored = await getAssetRow(input.workspaceId, input.assetId);
   if (stored.status !== 'ready') {
     throw badRequest('That file is still being processed. Try again in a moment.');
   }
@@ -762,203 +758,84 @@ export async function renderAssetFor(input: {
   if (plan.action === 'blocked') {
     throw badRequest('That file does not meet this platform’s requirements.');
   }
-  if (!plan.profile) {
-    return {
-      key: row.storageKey,
-      url: await publishUrlFor({ key: row.storageKey }),
-      mime: row.mime,
-      width: row.width,
-      height: row.height,
-      durationSec: row.durationSec,
-      sizeBytes: row.sizeBytes,
-      profile: 'original',
-    };
-  }
-
-  const { profile } = plan;
-  const key = profileKey(profile);
-  const hold = async (object: {
-    key: string;
-    mime: string;
-    sizeBytes: number;
-    width: number | null;
-    height: number | null;
-    durationSec: number | null;
-    fresh?: boolean;
-  }): Promise<RenderedAsset> => {
-    await holdObjectForJob({
-      workspaceId: input.workspaceId,
-      assetId: row.id,
-      postId: input.postId,
-      jobId: input.jobId,
-      variantId: input.variantId,
-      platform: input.platform,
-      key: object.key,
-      profile: key,
-      mime: object.mime,
-      sizeBytes: object.sizeBytes,
-      fresh: object.fresh,
-    });
-    return {
-      key: object.key,
-      url: await publishUrlFor({ key: object.key }),
-      mime: object.mime,
-      width: object.width,
-      height: object.height,
-      durationSec: object.durationSec,
-      sizeBytes: object.sizeBytes,
-      profile: key,
-    };
-  };
-
-  const [cached] = await db
-    .select()
-    .from(mediaRenders)
-    .where(and(eq(mediaRenders.assetId, row.id), eq(mediaRenders.profile, key)))
-    .limit(1);
-  // Another platform's limit may have been higher than this one's.
-  const fits = cached && cached.sizeBytes <= profile.maxBytes;
-  if (cached && fits && (await tempObjectUsable(cached.storageKey))) {
-    // Reused, not re-read: no download, no render, no upload.
-    return hold({
-      key: cached.storageKey,
-      mime: cached.mime,
-      sizeBytes: cached.sizeBytes,
-      width: cached.width ?? null,
-      height: cached.height ?? null,
-      durationSec: cached.durationSec ?? null,
-    });
-  }
-  if (cached) await db.delete(mediaRenders).where(eq(mediaRenders.id, cached.id));
-
-  const support = serverSupport(profile, facts, serverRenderLimits());
-  if (!support.supported) {
+  if (plan.action === 'convert') {
     throw new ApiError(
       422,
-      'conversion_unavailable',
-      `This video has to be converted first. ${support.reason} Export it as an H.264 MP4 and post it again.`,
+      'preparation_required',
+      preparationMessage(input.platform, plan.reasons),
     );
   }
-  console.info('[media] converting on the server', {
-    assetId: row.id,
-    platform: input.platform,
-    profile: key,
-    reasons: plan.reasons.map((reason) => reason.code),
-  });
-
-  const scratch = await createScratchDir('render-');
-  try {
-    const sourcePath = path.join(scratch, 'source');
-    const found = await mediaStore().downloadToFile(row.storageKey, sourcePath);
-    if (!found) throw notFound('That file is no longer stored. Upload it again.');
-    countClassB();
-
-    const extension = extensionForMime(profile.mime);
-    const outPath = path.join(scratch, `render${extension}`);
-    const rendered =
-      profile.kind === 'image'
-        ? { durationSec: null, ...(await renderImage({ sourcePath, outPath, profile })) }
-        : await renderVideo({ sourcePath, outPath, profile });
-    const { width, height, durationSec, sizeBytes } = rendered;
-
-    const storageKey = renderObjectKey({
-      workspaceId: input.workspaceId,
-      jobId: input.jobId,
-      assetId: row.id,
-      profile: key,
-      extension,
-    });
-    await publishingMediaStore().putFile({
-      key: storageKey,
-      filePath: outPath,
-      mime: profile.mime,
-      sizeBytes,
-    });
-    countClassA(sizeBytes);
-
-    await db
-      .insert(mediaRenders)
-      .values({
-        assetId: row.id,
-        profile: key,
-        storageKey,
-        mime: profile.mime,
-        sizeBytes,
-        width,
-        height,
-        durationSec,
-      })
-      .onConflictDoUpdate({
-        target: [mediaRenders.assetId, mediaRenders.profile],
-        set: { storageKey, mime: profile.mime, sizeBytes, width, height, durationSec },
-      });
-
-    return await hold({
-      key: storageKey,
-      mime: profile.mime,
-      sizeBytes,
-      width,
-      height,
-      durationSec,
-      fresh: true,
-    });
-  } finally {
-    // Scratch only: the object is in the store, so nothing here is worth keeping.
-    await rm(scratch, { recursive: true, force: true });
-  }
+  return {
+    key: row.storageKey,
+    url: await publishUrlFor(row, input.platform),
+    mime: row.mime,
+    width: row.width,
+    height: row.height,
+    durationSec: row.durationSec,
+    sizeBytes: row.sizeBytes,
+  };
 }
 
-/** Real facts for a set of assets, for the publish worker's target checks. */
-export async function mediaFactsFor(assetIds: string[]): Promise<Map<string, MediaFacts>> {
-  const ids = [
-    ...new Set(assetIds.filter((id) => typeof id === 'string' && z.uuid().safeParse(id).success)),
-  ];
-  if (ids.length === 0) return new Map();
-  const rows = await db.select().from(mediaAssets).where(inArray(mediaAssets.id, ids));
-  return new Map(rows.map((row) => [row.id, factsOfAsset(row)]));
-}
-
-/**
- * Removes what nothing needs any more:
- *
- *  - uploads that never completed or failed their check, after a day;
- *  - files whose every post is done with them, in case the release that follows a
- *    publish was missed;
- *  - files no post ever pointed at, after MEDIA_RETENTION_HOURS.
- *
- * Rows and objects both go, so the store cannot grow without bound. A file a
- * scheduled post is waiting for is none of these, whatever its age.
- */
-export async function cleanupUnreferencedAssets(): Promise<number> {
-  const abandonedCutoff = new Date(Date.now() - ABANDONED_UPLOAD_HOURS * 60 * 60 * 1000);
-  const unfinished = await db
+/** The workspace's own finished files among these ids. */
+async function readyAssets(workspaceId: string, assetIds: string[]): Promise<MediaAssetRow[]> {
+  const ids = [...new Set(assetIds.filter((id) => z.uuid().safeParse(id).success))];
+  if (ids.length === 0) return [];
+  return db
     .select()
     .from(mediaAssets)
     .where(
       and(
-        inArray(mediaAssets.status, ['uploading', 'failed']),
-        lt(mediaAssets.createdAt, abandonedCutoff),
+        eq(mediaAssets.workspaceId, workspaceId),
+        eq(mediaAssets.status, 'ready'),
+        inArray(mediaAssets.id, ids),
       ),
-    )
-    .orderBy(mediaAssets.createdAt)
-    .limit(SWEEP_BATCH);
-  let removed = 0;
-  for (const row of unfinished) {
-    if (await discardUpload(row)) removed += 1;
-  }
+    );
+}
 
-  const id = sql`a.id`;
-  const done = await db.execute(sql`
-    select a.id
+/** What is recorded about a workspace's files. Another workspace's ids are not found. */
+export async function mediaFactsFor(
+  workspaceId: string,
+  assetIds: string[],
+): Promise<Map<string, MediaFacts>> {
+  const rows = await readyAssets(workspaceId, assetIds);
+  return new Map(rows.map((row) => [row.id, factsOfAsset(row)]));
+}
+
+/** The same, reading files again that were stored before all of it was recorded. */
+export async function verifiedFactsFor(
+  workspaceId: string,
+  assetIds: string[],
+): Promise<Map<string, MediaFacts>> {
+  const facts = new Map<string, MediaFacts>();
+  for (const row of await readyAssets(workspaceId, assetIds)) {
+    facts.set(row.id, factsOfAsset(await withDetails(row)));
+  }
+  return facts;
+}
+
+/**
+ * Reads the files of waiting posts that were stored before their details were recorded,
+ * so that a scheduled post which needs its files prepared says so before its time comes
+ * and not by failing at it. Reading only: nothing is converted.
+ */
+export async function inspectScheduledAssets(): Promise<number> {
+  const result = await db.execute(sql`
+    select distinct a.id
       from media_assets a
-     where a.status = 'ready'
-       and not ${assetInUse(id)}
-       and (
-         ${assetReferenced(id)}
-         or a.created_at < now() - make_interval(hours => ${env.MEDIA_RETENTION_HOURS})
-       )
-     order by a.created_at
-     limit ${SWEEP_BATCH}
+      join post_variants v
+        on v.media @> jsonb_build_array(jsonb_build_object('assetId', a.id::text))
+      join publish_jobs j on j.variant_id = v.id and j.status = 'queued'
+     where a.status = 'ready' and not coalesce(a.metadata, '{}'::jsonb) ? 'probe'
+     limit ${INSPECT_BATCH}
   `);
-  return removed + (await releaseAssets((done.rows as { id: string }[]).map((row) => row.id)));
+  let inspected = 0;
+  for (const { id } of result.rows as { id: string }[]) {
+    try {
+      await withDetails(await loadAsset(id));
+      inspected += 1;
+    } catch {
+      // Unreadable or gone: the publish itself reports that.
+    }
+  }
+  return inspected;
 }

@@ -39,7 +39,8 @@ interface PublishProgressProps {
   onDismiss: () => void;
   onCancel: () => void;
   onRetry: () => void;
-  onConvertOnServer: () => void;
+  /** Starts preparing failed targets' stored files here. False when none needs it. */
+  onPrepare: (post: PostDTO) => boolean;
 }
 
 /**
@@ -170,6 +171,7 @@ function FileLine({ file, showUpload }: { file: RunFile; showUpload: boolean }) 
     if (!showUpload) {
       if (!file.needsConversion) return 'Ready';
       if (file.phase === 'waiting') return 'Waiting';
+      if (file.phase === 'fetching') return `Fetching ${Math.round((file.progress ?? 0) * 100)}%`;
       if (file.phase !== 'converting') return 'Converted';
       return file.progress === null ? 'Converting…' : `${Math.round(file.progress * 100)}%`;
     }
@@ -243,7 +245,7 @@ function Details({
   onDismiss,
   onCancel,
   onRetry,
-  onConvertOnServer,
+  onPrepare,
 }: PublishProgressProps & { view: ProgressView }) {
   const navigate = useNavigate();
   const toast = useToast();
@@ -251,11 +253,13 @@ function Details({
   const failure = run?.failure ?? null;
   const percent = view.value === null ? null : Math.round(view.value * 100);
 
-  const retryFailed = () =>
+  const retryFailed = () => {
+    if (onPrepare(post!)) return;
     retryTargets.mutate(
       { postId: post!.id },
       { onError: (error) => toast.error(errorMessage(error, 'That retry did not start.')) },
     );
+  };
 
   return (
     <Dialog
@@ -270,9 +274,6 @@ function Details({
             </Button>
           ) : null}
           {failure?.action === 'retry' ? <Button onClick={onRetry}>Try again</Button> : null}
-          {failure?.action === 'server' ? (
-            <Button onClick={onConvertOnServer}>Convert on the server</Button>
-          ) : null}
           {view.failedCount > 0 && view.finished ? (
             <Button variant="secondary" onClick={retryFailed} loading={retryTargets.isPending}>
               Retry failed

@@ -128,7 +128,7 @@ describe('the dialog', () => {
         <PublishProgress
           run={state} post={null} workspaceId="w" interrupted={false} expanded canCancel
           onExpand={vi.fn()} onMinimise={vi.fn()} onDismiss={vi.fn()} onCancel={vi.fn()}
-          onRetry={vi.fn()} onConvertOnServer={vi.fn()} {...handlers}
+          onRetry={vi.fn()} onPrepare={vi.fn()} {...handlers}
         />,
       ),
     );
@@ -144,15 +144,17 @@ describe('the dialog', () => {
 
   it('offers what can be done about a failure', () => {
     const onRetry = vi.fn();
-    const onConvertOnServer = vi.fn();
-    const first = show(run({ failure: { message: 'No connection.', action: 'retry' } }), { onRetry });
+    show(run({ failure: { message: 'No connection.', action: 'retry' } }), { onRetry });
     expect(screen.getByRole('alert').textContent).toBe('No connection.');
     screen.getByRole('button', { name: 'Try again' }).click();
     expect(onRetry).toHaveBeenCalled();
-    first.unmount();
-    show(run({ failure: { message: 'No encoder.', action: 'server' } }), { onConvertOnServer });
-    screen.getByRole('button', { name: 'Convert on the server' }).click();
-    expect(onConvertOnServer).toHaveBeenCalled();
+  });
+
+  it('offers no way round a file this device cannot prepare', () => {
+    show(run({ failure: { message: 'No encoder.', action: 'none' } }));
+    expect(screen.getByText('No encoder.')).toBeTruthy();
+    expect(screen.queryByText(/server/i)).toBeNull();
+    expect(screen.queryByText('Try again')).toBeNull();
   });
 });
 
@@ -198,7 +200,10 @@ describe('leaving and coming back', () => {
       workspaceId: 'workspace-1', postId: null, postType: 'video', scheduled: false,
       accounts: [{ id: 'facebook-1', platform: 'facebook' }],
       media: [{ source: 'local', fileName: 'a.mov', kind: 'video', fit: null, file: phoneVideo(), facts: videoFacts() }],
-      payload: () => ({ postType: 'video', body: '', hashtags: [], targets: [] }),
+      then: {
+        kind: 'publish',
+        payload: () => ({ postType: 'video', body: '', hashtags: [], targets: [] }),
+      },
     };
     act(() => void start!(input, vi.fn()));
     expect(await screen.findByRole('dialog')).toBeTruthy();

@@ -1,13 +1,13 @@
 /**
- * Availability of the external media binaries (ffmpeg, ffprobe).
+ * Where ffprobe is, and whether it runs.
  *
- * Both are called by the upload pipeline: ffprobe decides what a file really is
- * and ffmpeg renders the per-platform shapes. They live in the API image, not in
- * node_modules, so a misbuilt image only shows up when the first upload fails.
- * Checking once at startup turns that into a clear log line (and fields on
- * /healthz).
+ * ffprobe decides what an uploaded file really is. It only ever reads: nothing in this
+ * API converts media, and the production image does not contain ffmpeg. The binary is
+ * in the API image, not in node_modules, so a misbuilt image only shows up when the
+ * first upload fails. Checking once at startup turns that into a clear log line (and
+ * fields on /healthz).
  *
- * The binaries are located by absolute path, not by bare name. A container whose
+ * The binary is located by absolute path, not by bare name. A container whose
  * `PATH` does not contain `/usr/bin` — an overridden environment, a supervisor
  * that resets it — still has the files installed; calling `ffprobe` there fails
  * with ENOENT and looks exactly like a missing package. The lookup below asks the
@@ -26,7 +26,7 @@ const execFileAsync = promisify(execFile);
 
 const TOOL_CHECK_TIMEOUT_MS = 5_000;
 
-export type MediaToolName = 'ffmpeg' | 'ffprobe';
+export type MediaToolName = 'ffprobe';
 
 export interface MediaToolStatus {
   available: boolean;
@@ -104,16 +104,12 @@ async function checkTool(name: MediaToolName, options: LocateOptions = {}): Prom
   }
 }
 
-/** Runs both binaries once and reports what is on this host. */
+/** Runs the binary once and reports what is on this host. */
 export async function checkMediaTools(options: LocateOptions = {}): Promise<MediaToolsStatus> {
-  const [ffmpeg, ffprobe] = await Promise.all([
-    checkTool('ffmpeg', options),
-    checkTool('ffprobe', options),
-  ]);
-  return { ffmpeg, ffprobe };
+  return { ffprobe: await checkTool('ffprobe', options) };
 }
 
-/** Paths already resolved, so a probe or a render does not repeat the lookup. */
+/** Paths already resolved, so a probe does not repeat the lookup. */
 const located = new Map<MediaToolName, string | null>();
 
 /**
@@ -141,7 +137,6 @@ export function mediaToolsSnapshot(): MediaToolsStatus | null {
 /** Runs the check and caches it for /healthz and for `mediaToolCommand`. */
 export async function refreshMediaTools(): Promise<MediaToolsStatus> {
   cached = await checkMediaTools();
-  located.set('ffmpeg', cached.ffmpeg.path);
   located.set('ffprobe', cached.ffprobe.path);
   return cached;
 }

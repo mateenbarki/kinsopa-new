@@ -1,8 +1,8 @@
 /**
  * One picture, redrawn as the JPEG a platform needs.
  *
- * The browser's own decoder and encoder do the work. `createSurface` is the only
- * difference between a worker and the page, for browsers without OffscreenCanvas.
+ * The browser's own decoder and encoder do the work, with a decoder of our own only for
+ * HEIC in a browser that has none. `createSurface` is the only difference between a worker and the page, for browsers without OffscreenCanvas.
  */
 import type { ImageProfile } from '@kinsopa/shared';
 import { UnsupportedConversionError } from './messages';
@@ -28,13 +28,28 @@ export function placeImage(
   return { x: (width - drawn.width) / 2, y: (height - drawn.height) / 2, ...drawn };
 }
 
+/** Opens a picture upright: sideways phone photos are turned by the decoder. */
+async function openPicture(file: Blob, mimeType: string): Promise<ImageBitmap> {
+  try {
+    return await createImageBitmap(file, { imageOrientation: 'from-image' });
+  } catch (error) {
+    if (!isHeic(mimeType)) throw error;
+    const { decodeHeic } = await import('./heic');
+    return decodeHeic(file);
+  }
+}
+
+export const isHeic = (mimeType: string): boolean =>
+  mimeType === 'image/heic' || mimeType === 'image/heif';
+
+/** Draws a file, or a picture that is already open, which is closed afterwards. */
 export async function drawImage(
-  file: Blob,
+  source: Blob | ImageBitmap,
+  mimeType: string,
   profile: ImageProfile,
   createSurface: (width: number, height: number) => Surface,
 ): Promise<Blob> {
-  // Sideways phone photos are turned upright by the decoder.
-  const bitmap = await createImageBitmap(file, { imageOrientation: 'from-image' });
+  const bitmap = source instanceof Blob ? await openPicture(source, mimeType) : source;
   try {
     const { context, toJpeg } = createSurface(profile.width, profile.height);
     // JPEG has no transparency. Without this, see-through areas would come out black.

@@ -1,6 +1,5 @@
-import type { ServerRenderLimits } from './media/plan.js';
 import type { PlatformAvailability } from './platforms.js';
-import type { PostTypeKey } from './postRules.js';
+import type { MediaFacts, PostTypeKey } from './postRules.js';
 import type { Role } from './roles.js';
 import type { LocalMediaNote } from './schemas.js';
 import type { PostStatus, VariantStatus } from './index.js';
@@ -105,6 +104,11 @@ export interface PostVariantDTO {
   /** Where this target stands, in the user's words. */
   statusDetail: string | null;
   attempts: number;
+  /**
+   * A stored file of this target has to be converted before its platform takes it. Only
+   * the browser can do that.
+   */
+  needsPreparation: boolean;
 }
 
 /** One file attached to a post target, pointing at a stored asset. */
@@ -146,7 +150,16 @@ export interface MediaAssetDTO {
 /** What the server accepts, so the browser can prepare files that will fit. */
 export interface MediaLimitsDTO {
   maxUploadBytes: number;
-  serverRender: ServerRenderLimits;
+}
+
+/** A stored file the browser may have to convert before a platform takes it. */
+export interface StoredMediaDTO {
+  assetId: string;
+  fileName: string;
+  /** What ffprobe found in the stored bytes. */
+  facts: MediaFacts;
+  /** Signed and short-lived. */
+  url: string;
 }
 
 export interface UploadSessionDTO {
